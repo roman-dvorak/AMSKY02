@@ -8,7 +8,7 @@
 #define EEPROM_SIZE 256
 
 // Configuration structure version - increment when changing structure
-#define CONFIG_VERSION 1
+#define CONFIG_VERSION 2
 #define CONFIG_MAGIC 0xA5CA  // Magic number to verify valid config
 
 // Configuration structure stored in EEPROM
@@ -29,8 +29,13 @@ struct DeviceConfig {
     // Alert/trigger output configuration
     bool alert_enabled;       // Enable/disable alert output
     bool alert_on_cloud;      // Trigger alert on cloud detection
-    float alert_cloud_temp_threshold;  // Cloud temperature threshold (°C)
-    bool alert_cloud_below;   // true = alert when temp < threshold, false = alert when temp > threshold
+    // Mraky se vyhodnocují z ΔT = medián oblohy v oblasti kolem švu obou
+    // MLX90642 − teplota okolí (SHT4x). Mraky jsou teplejší než jasná obloha.
+    float alert_cloud_temp_threshold;  // ΔT threshold (°C)
+    bool alert_cloud_below;   // true = alert when ΔT < threshold, false = alert when ΔT > threshold
+    float alert_cloud_hysteresis;      // °C, ALERT se vypne až po návratu o tuto hodnotu
+    uint8_t alert_region_rows;         // řádků z každého senzoru u švu (oblast = 2× tolik)
+    uint8_t alert_region_cols;         // sloupců uprostřed švu
     bool alert_on_light;      // Trigger alert on high light (dawn/lights)
     float alert_light_threshold;  // Light threshold in lux for alert
     bool alert_light_above;   // true = alert when lux > threshold, false = alert when lux < threshold
@@ -74,10 +79,14 @@ private:
         config.cloud_threshold = 5.0;  // 5°C difference
         
         // Alert defaults
-        config.alert_enabled = false;
+        config.alert_enabled = true;
         config.alert_on_cloud = true;
-        config.alert_cloud_temp_threshold = -10.0;  // Cloud temperature threshold
-        config.alert_cloud_below = true;   // Alert when sky temp < threshold (warmer = clouds)
+        // Jasná obloha bývá o 20-30 °C chladnější než okolí, mraky jen o pár °C.
+        config.alert_cloud_temp_threshold = -15.0;  // ΔT threshold (°C)
+        config.alert_cloud_below = false;  // Alert when ΔT > threshold (warmer = clouds)
+        config.alert_cloud_hysteresis = 1.0;
+        config.alert_region_rows = 4;
+        config.alert_region_cols = 8;
         config.alert_on_light = true;
         config.alert_light_threshold = 10.0;  // Light threshold
         config.alert_light_above = true;   // Alert when light > threshold (dawn/lights)
@@ -144,6 +153,9 @@ public:
     bool isAlertOnCloud() { return config.alert_on_cloud; }
     float getAlertCloudTempThreshold() { return config.alert_cloud_temp_threshold; }
     bool isAlertCloudBelow() { return config.alert_cloud_below; }
+    float getAlertCloudHysteresis() { return config.alert_cloud_hysteresis; }
+    uint8_t getAlertRegionRows() { return config.alert_region_rows; }
+    uint8_t getAlertRegionCols() { return config.alert_region_cols; }
     bool isAlertOnLight() { return config.alert_on_light; }
     float getAlertLightThreshold() { return config.alert_light_threshold; }
     bool isAlertLightAbove() { return config.alert_light_above; }
@@ -160,6 +172,10 @@ public:
     void setAlertOnCloud(bool value) { config.alert_on_cloud = value; }
     void setAlertCloudTempThreshold(float value) { config.alert_cloud_temp_threshold = value; }
     void setAlertCloudBelow(bool value) { config.alert_cloud_below = value; }
+    void setAlertCloudHysteresis(float value) { config.alert_cloud_hysteresis = value < 0 ? 0 : value; }
+    // Meze podle rozměru MLX90642 (24 řádků, 32 sloupců)
+    void setAlertRegionRows(int value) { config.alert_region_rows = constrain(value, 1, 24); }
+    void setAlertRegionCols(int value) { config.alert_region_cols = constrain(value, 1, 32); }
     void setAlertOnLight(bool value) { config.alert_on_light = value; }
     void setAlertLightThreshold(float value) { config.alert_light_threshold = value; }
     void setAlertLightAbove(bool value) { config.alert_light_above = value; }
@@ -179,7 +195,10 @@ public:
         Serial.print("# SQM Magnitude Const: "); Serial.println(config.sqm_magnitude_const, 4);
         Serial.print("# Alert Enabled: "); Serial.println(config.alert_enabled ? "YES" : "NO");
         Serial.print("# Alert on Cloud: "); Serial.println(config.alert_on_cloud ? "YES" : "NO");
-        Serial.print("# Alert Cloud Temp Threshold: "); Serial.print(config.alert_cloud_temp_threshold, 2); Serial.print(" °C "); Serial.println(config.alert_cloud_below ? "(below)" : "(above)");
+        Serial.print("# Alert Cloud dT Threshold: "); Serial.print(config.alert_cloud_temp_threshold, 2); Serial.print(" °C "); Serial.println(config.alert_cloud_below ? "(below)" : "(above)");
+        Serial.print("# Alert Cloud Hysteresis: "); Serial.print(config.alert_cloud_hysteresis, 2); Serial.println(" °C");
+        Serial.print("# Alert Region: "); Serial.print(config.alert_region_rows); Serial.print(" rows/sensor x ");
+        Serial.print(config.alert_region_cols); Serial.println(" cols");
         Serial.print("# Alert on Light: "); Serial.println(config.alert_on_light ? "YES" : "NO");
         Serial.print("# Alert Light Threshold: "); Serial.print(config.alert_light_threshold, 2); Serial.print(" lux "); Serial.println(config.alert_light_above ? "(above)" : "(below)");
         Serial.print("# Measurement Interval: "); Serial.print(config.measurement_interval); Serial.println(" ms");

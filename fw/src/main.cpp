@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <Wire.h>
+#include <algorithm>
 #include <Adafruit_SHT4x.h>
 #include "AMS_TSL2591.h"
 #include "PCA9543.h"
@@ -57,10 +58,20 @@ bool mlx_available[MUX_CHANNEL_COUNT] = {false, false};
 // Initialize configuration manager
 ConfigManager configManager;
 
-// Variables for LEDs
-bool trigger_led_state = false;
-unsigned long last_trigger_blink = 0;
-const unsigned long TRIGGER_BLINK_INTERVAL = 1000; // 1000ms - slower blink
+// ALERT výstup (TRIGGER_OUT_LED) - sepnutý při mracích nebo bez platných dat
+bool alert_state = false;
+// Data starší než tohle se pro ALERT nepoužijí (jinak fail-safe sepnutí).
+// Toleruje občasné selhání čtení jednoho snímku.
+const unsigned long ALERT_DATA_MAX_AGE = 5000; // ms
+// Platnost se drží zvlášť: NaN se na tomhle buildu chová nespolehlivě
+// (Print vypisuje NAN jako "inf"), proto se na něj ALERT nespoléhá.
+bool last_ambient_valid = false;
+float last_ambient_temp = 0.0f;         // poslední teplota z SHT4x (°C)
+unsigned long last_ambient_time = 0;
+#if ENABLE_MLX90642
+unsigned long mlx_last_frame_time[MUX_CHANNEL_COUNT] = {0, 0};
+bool mlx_has_frame[MUX_CHANNEL_COUNT] = {false, false};
+#endif
 
 // CPU LED PWM breathing effect
 const unsigned long CPU_BREATHING_PERIOD = 2000; // 2 seconds for full cycle
@@ -100,6 +111,101 @@ static void sendHello() {
   Serial.print(",");
   Serial.print(GIT_BRANCH);
   Serial.println();
+}
+
+// Vyhodnocení ALERT výstupu (mraky) z oblasti kolem švu obou MLX90642.
+//
+// Viewery každý snímek otočí o 90° doleva a senzory položí vedle sebe,
+// šev (překryv zorných polí) je tedy mezi posledními řádky senzoru na
+// kanálu 0 a prvními řádky senzoru na kanálu 1. Oblast = `rows` řádků
+// z každého senzoru u švu × `cols` sloupců uprostřed (sloupec snímku je
+// po otočení řádek obrazu, u obou senzorů stejný).
+//
+// ΔT = medián teploty oblohy v oblasti − teplota okolí z SHT4x. Bez
+// platných dat (MLX nebo SHT4x) se ALERT fail-safe sepne.
+//
+// Výstup: $alert,<state>,<dT>,<sky_median>,<ambient>,<status>
+static void evaluateCloudAlert(unsigned long now)
+{
+  if (!configManager.isAlertEnabled() || !configManager.isAlertOnCloud()) {
+    alert_state = false;
+    digitalWrite(TRIGGER_OUT_LED, LOW);
+    return;
+  }
+
+  const char *status = "ok";
+  bool sky_ok = false;
+  float sky = 0.0f;
+  float dT = 0.0f;
+
+#if ENABLE_MLX90642
+  bool ambient_ok = last_ambient_valid && (now - last_ambient_time <= ALERT_DATA_MAX_AGE);
+  const float *map0 = mlxSensor[0].getTemperatureMap();
+  const float *map1 = mlxSensor[1].getTemperatureMap();
+
+  if (!mlx_has_frame[0] || map0 == nullptr || now - mlx_last_frame_time[0] > ALERT_DATA_MAX_AGE) {
+    status = "no_mlx0";
+  } else if (!mlx_has_frame[1] || map1 == nullptr || now - mlx_last_frame_time[1] > ALERT_DATA_MAX_AGE) {
+    status = "no_mlx1";
+  } else {
+    // Medián oblohy se počítá i bez teploty okolí (kvůli diagnostice)
+    const int rows = configManager.getAlertRegionRows();
+    const int cols = configManager.getAlertRegionCols();
+    const int c0 = (MLX90642_COLS - cols) / 2;
+    static float region[2 * MLX90642_PIXEL_COUNT];
+    int n = 0;
+    for (int r = 0; r < rows; ++r) {
+      for (int c = c0; c < c0 + cols; ++c) {
+        region[n++] = map0[(MLX90642_ROWS - 1 - r) * MLX90642_COLS + c]; // senzor 0 od posledního řádku
+        region[n++] = map1[r * MLX90642_COLS + c];                       // senzor 1 od prvního řádku
+      }
+    }
+    {
+      // Medián: odolný proti vadnému pixelu nebo letadlu v oblasti
+      float *mid = region + n / 2;
+      std::nth_element(region, mid, region + n);
+      sky = *mid;
+      if (n % 2 == 0) {
+        sky = (sky + *std::max_element(region, mid)) / 2.0f;
+      }
+      sky_ok = true;
+    }
+    if (!ambient_ok) {
+      status = "no_ambient";
+    } else {
+      dT = sky - last_ambient_temp;
+    }
+  }
+#else
+  status = "no_mlx0";
+#endif
+
+  const bool data_ok = (strcmp(status, "ok") == 0);
+  if (!data_ok) {
+    alert_state = true; // fail-safe: bez dat se hlásí jako mraky
+  } else {
+    // Hystereze: ALERT se vypne až po návratu o `hyst` za threshold
+    const float thr = configManager.getAlertCloudTempThreshold();
+    const float hyst = configManager.getAlertCloudHysteresis();
+    if (configManager.isAlertCloudBelow()) {
+      alert_state = alert_state ? (dT < thr + hyst) : (dT < thr);
+    } else {
+      alert_state = alert_state ? (dT > thr - hyst) : (dT > thr);
+    }
+  }
+
+  digitalWrite(TRIGGER_OUT_LED, alert_state ? HIGH : LOW);
+
+  Serial.print("$alert,");
+  Serial.print(alert_state ? 1 : 0); Serial.print(",");
+  // Chybějící hodnoty jako "nan" - shodně s ostatními parsery
+  if (data_ok) Serial.print(dT, 2); else Serial.print("nan");
+  Serial.print(",");
+  if (sky_ok) Serial.print(sky, 2); else Serial.print("nan");
+  Serial.print(",");
+  if (last_ambient_valid) Serial.print(last_ambient_temp, 2); else Serial.print("nan");
+  Serial.print(",");
+  Serial.println(status);
 }
 
 static void processSerialCommand(const char *cmd)
@@ -257,6 +363,18 @@ static void processSerialCommand(const char *cmd)
       else if (strcmp(param, "alert_cloud_below") == 0) {
         configManager.setAlertCloudBelow(atoi(value));
         Serial.print("# Set alert_cloud_below = "); Serial.println(value);
+      }
+      else if (strcmp(param, "alert_cloud_hyst") == 0) {
+        configManager.setAlertCloudHysteresis(atof(value));
+        Serial.print("# Set alert_cloud_hyst = "); Serial.println(configManager.getAlertCloudHysteresis(), 2);
+      }
+      else if (strcmp(param, "alert_region_rows") == 0) {
+        configManager.setAlertRegionRows(atoi(value));
+        Serial.print("# Set alert_region_rows = "); Serial.println(configManager.getAlertRegionRows());
+      }
+      else if (strcmp(param, "alert_region_cols") == 0) {
+        configManager.setAlertRegionCols(atoi(value));
+        Serial.print("# Set alert_region_cols = "); Serial.println(configManager.getAlertRegionCols());
       }
       else if (strcmp(param, "alert_light_lux") == 0) {
         configManager.setAlertLightThreshold(atof(value));
@@ -427,13 +545,14 @@ void loop() {
   
   analogWrite(CPU_STATUS_LED, pwm_value);
   
-  // Handle trigger out LED blinking (1000ms)
-  if (current_time - last_trigger_blink >= TRIGGER_BLINK_INTERVAL) {
-    trigger_led_state = !trigger_led_state;
-    digitalWrite(TRIGGER_OUT_LED, trigger_led_state);
-    last_trigger_blink = current_time;
+  // ALERT výstup - vlastní časovač, nezávislý na tom, které senzory jsou
+  // dostupné (bez dat se musí fail-safe sepnout i když žádný MLX není).
+  static unsigned long last_alert_eval = 0;
+  if (current_time - last_alert_eval >= MEASUREMENT_INTERVAL) {
+    evaluateCloudAlert(current_time);
+    last_alert_eval = current_time;
   }
-  
+
 // Read sensor data at 2 Hz (500 ms)
   bool any_tsl_available = tsl_available[0] || tsl_available[1];
 #if ENABLE_MLX90641
@@ -458,7 +577,11 @@ void loop() {
         const float b = 237.7;
         float alpha = ((a * T) / (b + T)) + log(RH / 100.0);
         float dew_point = (b * alpha) / (a - alpha);
-        
+
+        last_ambient_temp = T;
+        last_ambient_time = current_time;
+        last_ambient_valid = true;
+
         // Output in CSV format: hygro,<temp>,<humid>,<dew_point>
         Serial.print("$hygro,");
         Serial.print(temp.temperature, 2);
@@ -553,6 +676,8 @@ void loop() {
 
       if (mlxSensor[ch].readThermalData(vdd, ta, corners, center)) {
         uint8_t msg_ch = ch + 1; // zachování číslování zpráv 1/2 jako u staré HW revize
+        mlx_has_frame[ch] = true;
+        mlx_last_frame_time[ch] = current_time;
 
         Serial.print("$cloud_meta,"); Serial.print(msg_ch); Serial.print(",");
         Serial.print(vdd, 3);
