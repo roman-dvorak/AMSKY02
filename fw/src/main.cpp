@@ -152,6 +152,61 @@ static void processSerialCommand(const char *cmd)
     Wire1.setClock(1000000); // zpět na 1 MHz
     Serial.println("# scan done");
   }
+  else if (strcmp(cmd, "i2c_diag") == 0)
+  {
+    // Diagnostika HW: stav linek SDA/SCL (zaseknutá linka, chybějící
+    // pull-up), zpětné čtení registru muxu a přímé čtení z MLX90642/SHT4x
+    // (ne jen prázdný zápis jako u skenu).
+    Wire1.setClock(100000);
+    for (int ch = -1; ch < MUX_CHANNEL_COUNT; ch++) {
+      bool sel_ok = (ch < 0) ? i2cMux.disableAll() : i2cMux.selectChannel(ch);
+      Serial.print("# i2c_diag ");
+      if (ch < 0) Serial.print("root"); else { Serial.print("ch"); Serial.print(ch); }
+      Serial.print(": mux_select="); Serial.print(sel_ok ? "ok" : "FAIL");
+
+      // Zpětné čtení control registru PCA9543A (bity 0-1 = kanály, 4-5 = INT)
+      uint8_t n = Wire1.requestFrom((uint8_t)0x70, (uint8_t)1);
+      Serial.print(" mux_reg=");
+      if (n == 1) { Serial.print("0x"); Serial.print(Wire1.read(), HEX); }
+      else Serial.print("none");
+
+      // Stav linek: periferii odpojíme, piny čteme jako vstup s interním
+      // pull-down (~50k). Vnější pull-up (jednotky kΩ) linku i tak drží
+      // v H; L znamená chybějící pull-up nebo zkrat na GND.
+      Wire1.end();
+      pinMode(SDA_PIN, INPUT_PULLDOWN);
+      pinMode(SCL_PIN, INPUT_PULLDOWN);
+      delayMicroseconds(200);
+      int sda_pd = digitalRead(SDA_PIN), scl_pd = digitalRead(SCL_PIN);
+      pinMode(SDA_PIN, INPUT);
+      pinMode(SCL_PIN, INPUT);
+      Wire1.setSDA(SDA_PIN);
+      Wire1.setSCL(SCL_PIN);
+      Wire1.begin();
+      Wire1.setClock(100000);
+      Serial.print(" SDA="); Serial.print(sda_pd ? "H" : "L");
+      Serial.print(" SCL="); Serial.print(scl_pd ? "H" : "L");
+
+      // MLX90642: čtení 2 B bez nastavení adresy registru
+      n = Wire1.requestFrom((uint8_t)MLX90642_I2C_ADDR_DEFAULT, (uint8_t)2);
+      Serial.print(" mlx66_read="); Serial.print(n);
+      while (Wire1.available()) Wire1.read();
+
+      // SHT4x: měření s nízkou přesností (0xE0), po 2 ms čtení 6 B
+      Wire1.beginTransmission(0x44);
+      Wire1.write(0xE0);
+      uint8_t err = Wire1.endTransmission();
+      delay(3);
+      n = Wire1.requestFrom((uint8_t)0x44, (uint8_t)6);
+      Serial.print(" sht44_cmd_err="); Serial.print(err);
+      Serial.print(" sht44_read="); Serial.print(n);
+      while (Wire1.available()) Wire1.read();
+      Serial.println();
+    }
+    i2cMux.disableAll();
+    Wire1.setClock(1000000);
+    Serial.println("# i2c_diag done");
+  }
   else if (strcmp(cmd, "thrmap_on") == 0)
   {
     thrmap_streaming = true;
