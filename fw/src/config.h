@@ -85,7 +85,9 @@ private:
         config.alert_cloud_temp_threshold = -15.0;  // ΔT threshold (°C)
         config.alert_cloud_below = false;  // Alert when ΔT > threshold (warmer = clouds)
         config.alert_cloud_hysteresis = 1.0;
-        config.alert_region_rows = 4;
+        // Překryv zorných polí obou senzorů je asi 18°. MLX90642BCA má přes
+        // šev 75° na 24 řádků (~3,1°/px), takže 6 řádků ≈ 18,75° = celý překryv.
+        config.alert_region_rows = 6;
         config.alert_region_cols = 8;
         config.alert_on_light = true;
         config.alert_light_threshold = 10.0;  // Light threshold

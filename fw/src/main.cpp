@@ -119,7 +119,8 @@ static void sendHello() {
 // šev (překryv zorných polí) je tedy mezi posledními řádky senzoru na
 // kanálu 0 a prvními řádky senzoru na kanálu 1. Oblast = `rows` řádků
 // z každého senzoru u švu × `cols` sloupců uprostřed (sloupec snímku je
-// po otočení řádek obrazu, u obou senzorů stejný).
+// po otočení řádek obrazu, u obou senzorů stejný). Výchozích 6 řádků
+// odpovídá překryvu ~18° - obě poloviny oblasti vidí stejný kus oblohy.
 //
 // ΔT = medián teploty oblohy v oblasti − teplota okolí z SHT4x. Bez
 // platných dat (MLX nebo SHT4x) se ALERT fail-safe sepne.
