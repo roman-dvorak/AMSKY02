@@ -108,39 +108,39 @@ static void processSerialCommand(const char *cmd)
   {
     sendHello();
   }
-  else if (strcmp(cmd, "i2c_scan") == 0 || strcmp(cmd, "i2c_scan_slow") == 0)
+  else if (strcmp(cmd, "i2c_scan") == 0 || strcmp(cmd, "i2c_scan_slow") == 0 ||
+           strcmp(cmd, "i2c_scan_full") == 0)
   {
     bool slow = (strcmp(cmd, "i2c_scan_slow") == 0);
+    // Plný sken: 100 kHz, celý 7bit rozsah včetně rezervovaných adres
+    // 0x00-0x07 (0x00 = general call) a 0x78-0x7F - najde i senzor
+    // s omylem přeprogramovanou adresou mimo běžný rozsah.
+    bool full = (strcmp(cmd, "i2c_scan_full") == 0);
+    uint8_t addr_lo = full ? 0x00 : 0x08;
+    uint8_t addr_hi = full ? 0x80 : 0x78;
     // PCA9543A podporuje max. 400 kHz - na 1 MHz (FM+) by neodpovídal.
     // Pomalý sken (100 kHz + delay + výpis chybových kódů) pro diagnostiku.
-    Wire1.setClock(slow ? 100000 : 400000);
+    Wire1.setClock((slow || full) ? 100000 : 400000);
 
-    // Prohledá I2C1 bus (adresy muxu, senzorů viditelných bez přepnutí kanálu)
-    Serial.println("# I2C1 scan (bus root, mux not selected):");
-    for (uint8_t addr = 0x08; addr < 0x78; addr++) {
-      Wire1.beginTransmission(addr);
-      uint8_t err = Wire1.endTransmission();
-      if (err == 0) {
-        Serial.print("#   found device at 0x");
-        if (addr < 0x10) Serial.print("0");
-        Serial.println(addr, HEX);
-      } else if (slow) {
-        Serial.print("#   0x"); if (addr < 0x10) Serial.print("0");
-        Serial.print(addr, HEX); Serial.print(" -> err "); Serial.println(err);
+    // ch == -1: kořen sběrnice (mux bez vybraného kanálu)
+    for (int ch = -1; ch < MUX_CHANNEL_COUNT; ch++) {
+      if (ch < 0) {
+        Serial.println("# I2C1 scan (bus root, mux not selected):");
+      } else {
+        i2cMux.selectChannel(ch);
+        if (slow) delay(5);
+        Serial.print("# I2C1 scan (mux channel "); Serial.print(ch); Serial.println("):");
       }
-      if (slow) delay(20);
-    }
-    for (uint8_t ch = 0; ch < MUX_CHANNEL_COUNT; ch++) {
-      i2cMux.selectChannel(ch);
-      if (slow) delay(5);
-      Serial.print("# I2C1 scan (mux channel "); Serial.print(ch); Serial.println("):");
-      for (uint8_t addr = 0x08; addr < 0x78; addr++) {
+      for (uint8_t addr = addr_lo; addr < addr_hi; addr++) {
         Wire1.beginTransmission(addr);
         uint8_t err = Wire1.endTransmission();
         if (err == 0) {
           Serial.print("#   found device at 0x");
           if (addr < 0x10) Serial.print("0");
-          Serial.println(addr, HEX);
+          Serial.print(addr, HEX);
+          if (addr == 0x00) Serial.print(" (general call ACK)");
+          else if (addr < 0x08 || addr >= 0x78) Serial.print(" (reserved address)");
+          Serial.println();
         } else if (slow) {
           Serial.print("#   0x"); if (addr < 0x10) Serial.print("0");
           Serial.print(addr, HEX); Serial.print(" -> err "); Serial.println(err);
