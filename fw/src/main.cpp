@@ -10,6 +10,7 @@
 #include "sqm_utils.h"
 #include "amsky01_utils.h"
 #include "config.h"
+#include "allsky_cal.h"
 
 // RP2040 bootloader reset function
 extern "C" {
@@ -57,6 +58,7 @@ bool mlx_available[MUX_CHANNEL_COUNT] = {false, false};
 
 // Initialize configuration manager
 ConfigManager configManager;
+AllSkyCal allskyCal;
 
 // ALERT výstup (TRIGGER_OUT_LED) - sepnutý při mracích nebo bez platných dat
 bool alert_state = false;
@@ -214,6 +216,7 @@ static void processSerialCommand(const char *cmd)
   if (strcmp(cmd, "hello") == 0)
   {
     sendHello();
+    allskyCal.print();
   }
   else if (strcmp(cmd, "i2c_scan") == 0 || strcmp(cmd, "i2c_scan_slow") == 0 ||
            strcmp(cmd, "i2c_scan_full") == 0)
@@ -335,6 +338,36 @@ static void processSerialCommand(const char *cmd)
   else if (strcmp(cmd, "config_reset") == 0)
   {
     configManager.reset();
+  }
+  else if (strcmp(cmd, "allsky_get") == 0)
+  {
+    allskyCal.print();
+  }
+  else if (strcmp(cmd, "allsky_save") == 0)
+  {
+    allskyCal.save();
+    allskyCal.print();
+  }
+  else if (strcmp(cmd, "allsky_reset") == 0)
+  {
+    allskyCal.reset();
+    allskyCal.print();
+  }
+  else if (strncmp(cmd, "allsky_set ", 11) == 0)
+  {
+    char key[24];
+    char value[24];
+    char *end = nullptr;
+    if (sscanf(cmd + 11, "%23s %23s", key, value) == 2) {
+      float v = strtof(value, &end);
+      if (end != value && *end == '\0' && allskyCal.set(key, v)) {
+        allskyCal.print();
+      } else {
+        Serial.print("# allsky_set: invalid key or value: "); Serial.println(cmd + 11);
+      }
+    } else {
+      Serial.println("# Use: allsky_set <key> <value>");
+    }
   }
   else if (strcmp(cmd, "bootloader") == 0)
   {
@@ -529,6 +562,10 @@ void setup() {
   // Initialize configuration manager
   configManager.begin();
   configManager.printConfig();
+
+  // Kalibrace geometrie all-sky (vlastní blok EEPROM)
+  allskyCal.begin();
+  allskyCal.print();
 }
 
 void loop() {

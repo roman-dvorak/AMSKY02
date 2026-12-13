@@ -5,7 +5,8 @@
 #include <EEPROM.h>
 
 // EEPROM size allocation
-#define EEPROM_SIZE 256
+// 0-255: DeviceConfig, 256-: kalibrace all-sky (allsky_cal.h)
+#define EEPROM_SIZE 512
 
 // Configuration structure version - increment when changing structure
 #define CONFIG_VERSION 2
@@ -48,6 +49,8 @@ struct DeviceConfig {
     
     uint16_t checksum;        // Simple checksum for data integrity
 };
+
+static_assert(sizeof(DeviceConfig) <= 256, "DeviceConfig nesmí přesáhnout blok kalibrace all-sky na adrese 256");
 
 class ConfigManager {
 private:

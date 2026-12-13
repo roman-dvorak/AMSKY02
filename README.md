@@ -189,6 +189,22 @@ The device has a hardware alert output (GPIO 27) that can trigger on cloud detec
 **Device Settings:**
 - `set device_label <text>` - Set custom device label/location (max 31 chars)
 
+**All-sky calibration constants:**
+
+Geometry of both MLX90642 for the all-sky projection in the viewer (meaning: `sw/amsky_allsky.py`).
+Stored in a separate EEPROM block, so `config_reset` does not touch them. The firmware only keeps them
+and reports them; it sends them at startup and after `hello`:
+```
+$ALLSKY,1,<eeprom|default|modified>,overlap=18.000,north_az=0.000,half_x=54.500,half_y=41.500,k_x=0.085,k_y=0.070,s1_tilt=0.000,...
+```
+- `allsky_get` - Print `$ALLSKY`
+- `allsky_set <key> <value>` - Change one constant (RAM only). Keys: `overlap`, `north_az`, `half_x`, `half_y`,
+  `k_x`, `k_y`, and per sensor `s1_`/`s2_` + `tilt`, `cross`, `roll`, `point_x`, `point_y` (degrees)
+- `allsky_save` - Save to EEPROM
+- `allsky_reset` - Restore defaults (RAM only, then `allsky_save`)
+
+The viewer reads and writes them in *All-sky geometry…* (Read from device / Write to device).
+
 **Example Usage:**
 ```
 set alert_enabled 1
