@@ -8,6 +8,8 @@
  *   AMSKY02:           /sky1 /sky2, /cloud1 /cloud2, /light0 /light1, /hygro
  * Chybějící skupina nebo dataset se přeskočí, soubor se kvůli tomu neodmítne.
  */
+import type { CalibrationInfo } from './allsky';
+import { normalizeCalibration } from './allsky';
 import type { Dataset as H5Dataset, File as H5File, Group as H5Group } from 'h5wasm';
 import type { CloudData, Dataset, DeviceInfo, LightData, SkyData } from './types';
 import { emptyDataset } from './types';
@@ -169,10 +171,27 @@ function readDevice(file: H5File): DeviceInfo | undefined {
   return device.serial ? device : undefined;
 }
 
+/** Atribut s kalibrací all-sky — JSON objekt `{klíč: hodnota}` jako v Python loggeru. */
+const ALLSKY_ATTR = 'allsky_calibration';
+
+function readAllSky(file: H5File): CalibrationInfo | undefined {
+  try {
+    const value = file.attrs[ALLSKY_ATTR]?.value;
+    if (typeof value !== 'string') return undefined;
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    return { source: 'file', values: normalizeCalibration(parsed) };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function parseH5(filename: string, input: ArrayBuffer | Uint8Array): Promise<Dataset> {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   // h5wasm u neplatného souboru nevyhodí výjimku při otevření, ale až
   // nesrozumitelně při čtení — proto kontrola předem.
+  // Prázdný soubor vzniká na serveru při nepovedeném uploadu ze stanice.
+  if (bytes.length === 0) throw new Error(`${filename}: the file is empty (0 bytes)`);
   if (!isHdf5(bytes)) throw new Error(`${filename}: not a valid HDF5 file`);
   const { h5, fs } = await loadApi();
   const path = `/in_${++fileCounter}.h5`;
@@ -183,6 +202,8 @@ export async function parseH5(filename: string, input: ArrayBuffer | Uint8Array)
     const result = emptyDataset(filename);
     const device = readDevice(file);
     if (device) result.device = device;
+    const allsky = readAllSky(file);
+    if (allsky) result.allsky = allsky;
     for (const name of childNames(file, /^cloud\d*$/)) {
       const cloud = readCloud(file, name);
       if (cloud) result.clouds.push(cloud);
@@ -244,6 +265,7 @@ export async function writeH5(data: Dataset): Promise<Uint8Array> {
         if (data.device[key]) file.create_attribute(attr, data.device[key]);
       }
     }
+    if (data.allsky) file.create_attribute(ALLSKY_ATTR, JSON.stringify(data.allsky.values));
     for (const sky of data.skies) {
       const group = file.create_group(sky.name);
       const stride = sky.rows * sky.cols;

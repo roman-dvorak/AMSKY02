@@ -1,3 +1,5 @@
+import type { Calibration } from '../lib/allsky';
+import { calibrationCommands } from '../lib/allsky';
 import type { FormEvent } from 'react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DEFAULT_API_URL, normalizeApiUrl } from '../lib/apiSource';
@@ -110,6 +112,13 @@ export function LiveView({ onOpenRecording }: { onOpenRecording(data: Dataset): 
   const connected = live.state === 'connected';
   const supported = serialSupported();
   const canSend = connected && live.source !== 'api';
+  // Kalibraci all-sky lze zapsat jen do zařízení na sériové lince (API je jen pro čtení).
+  const canWriteCalibration = connected && live.source === 'serial';
+  const writeCalibration = (values: Calibration) => {
+    void (async () => {
+      for (const cmd of calibrationCommands(values, session.allsky?.values ?? null)) await live.send(cmd);
+    })();
+  };
   const stale = connected && session.lastMessageAt !== null && now - session.lastMessageAt > STALE_MS;
   const range = datasetTimeRange(data);
   const frameCount = data.skies.reduce((sum, s) => sum + s.frames.length, 0);
@@ -358,7 +367,14 @@ export function LiveView({ onOpenRecording }: { onOpenRecording(data: Dataset): 
           </div>
           {panels.length > 0 ? (
             <>
-              <SkyMap panels={panels} range={manualRange ?? autoRange} settings={skySettings} />
+              <SkyMap
+                panels={panels}
+                range={manualRange ?? autoRange}
+                settings={skySettings}
+                onSettings={setSkySettings}
+                calibration={session.allsky}
+                onWriteCalibration={canWriteCalibration ? writeCalibration : undefined}
+              />
               <SkyControls
                 settings={skySettings}
                 onSettings={setSkySettings}

@@ -5,6 +5,8 @@
  * Podporuje AMSKY02 (indexované zprávy, mapa 32×24) i starší AMSKY01
  * (`$light` bez čísla kanálu, mapa 16×12).
  */
+import type { CalibrationInfo } from './allsky';
+import { parseAllSkyLine } from './allsky';
 
 export interface HelloMsg {
   type: 'hello';
@@ -60,6 +62,11 @@ export interface ThrmapMsg {
   pixels: Float32Array;
 }
 
+export interface AllSkyMsg {
+  type: 'allsky';
+  calibration: CalibrationInfo;
+}
+
 export interface CommentMsg {
   type: 'comment';
   text: string;
@@ -72,6 +79,7 @@ export type AmskyMessage =
   | CloudMetaMsg
   | HygroMsg
   | ThrmapMsg
+  | AllSkyMsg
   | CommentMsg;
 
 const MAP_SHAPES: Record<number, { rows: number; cols: number }> = {
@@ -167,6 +175,11 @@ export function parseLine(raw: string): AmskyMessage | null {
         dewPoint: v[2],
         valid: v[0] > -900 && v[1] > -900,
       };
+    }
+
+    case '$ALLSKY': {
+      const calibration = parseAllSkyLine(line);
+      return calibration ? { type: 'allsky', calibration } : null;
     }
 
     case '$thrmap': {

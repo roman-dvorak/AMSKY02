@@ -57,6 +57,9 @@ export function mergeDatasets(files: Dataset[]): Dataset {
   const result = emptyDataset(sorted.map((f) => f.label).join(', '));
   const device = sorted.find((f) => f.device)?.device;
   if (device) result.device = device;
+  // Kalibrace all-sky z nejnovějšího souboru, který ji má.
+  const allsky = [...sorted].reverse().find((f) => f.allsky)?.allsky;
+  if (allsky) result.allsky = allsky;
 
   for (const parts of groupByName(sorted.flatMap((f) => f.clouds)).values()) {
     result.clouds.push(concatColumns<CloudData>(parts, ['t', 'center', 'tl', 'tr', 'bl', 'br', 'vdd']));

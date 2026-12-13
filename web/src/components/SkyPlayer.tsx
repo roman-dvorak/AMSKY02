@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CalibrationInfo } from '../lib/allsky';
 import { centerAverage, indexAtTime, skyColorRange } from '../lib/sky';
 import type { ColorRange } from '../lib/sky';
 import { formatUtc } from '../lib/time';
@@ -10,6 +11,8 @@ const CURSOR_EMIT_MS = 100;
 
 interface Props {
   skies: SkyData[];
+  /** Kalibrace geometrie all-sky uložená v záznamu. */
+  calibration?: CalibrationInfo;
   onTimeChange(time: number): void;
 }
 
@@ -18,7 +21,7 @@ function fmt(value: number): string {
 }
 
 /** Přehrávač zaznamenaných teplotních map se synchronizací kurzoru v grafech. */
-export function SkyPlayer({ skies, onTimeChange }: Props) {
+export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
   // Časovou osu určuje senzor s nejvíce snímky; ostatní se dohledají podle času.
   const master = useMemo(() => skies.reduce((a, b) => (b.frames.length > a.frames.length ? b : a), skies[0]), [skies]);
   const maxIndex = Math.max(master.frames.length, 1) - 1;
@@ -113,7 +116,7 @@ export function SkyPlayer({ skies, onTimeChange }: Props) {
   return (
     <div className="sky-viewer">
       <div className="sky-time">{formatUtc(time)}</div>
-      <SkyMap panels={panels} range={range} settings={settings} />
+      <SkyMap panels={panels} range={range} settings={settings} onSettings={setSettings} calibration={calibration ?? null} />
       <div className="controls">
         <button type="button" onClick={() => setIndex(Math.max(frameIndex - 1, 0))} disabled={frameIndex === 0}>
           Previous

@@ -7,6 +7,8 @@
  * znovu neposílá, aby v historii nevznikaly duplicitní body.
  */
 
+import { formatAllSkyLine, normalizeCalibration } from './allsky';
+
 export const DEFAULT_API_URL = 'http://localhost:8080/data.json';
 
 /** "localhost:8080" → "http://localhost:8080/data.json". */
@@ -57,6 +59,14 @@ export class SnapshotConverter {
       lines.push(
         `$HELLO,${field('device_model')},${device.serial_number},${field('fw_version')},${field('git_hash')},${field('git_branch')}`,
       );
+    }
+
+    // Kalibrace all-sky, kterou Python viewer přečetl ze zařízení ($ALLSKY).
+    const allsky = section(data.allsky_calibration);
+    const allskyValues = allsky && section(allsky.values);
+    if (allskyValues && this.changed('allsky', allsky)) {
+      const source = typeof allsky.source === 'string' ? allsky.source : 'eeprom';
+      lines.push(formatAllSkyLine({ source, values: normalizeCalibration(allskyValues) }));
     }
 
     const hygro = section(data.hygro);

@@ -1,3 +1,5 @@
+import type { CalibrationInfo } from './allsky';
+
 /**
  * Společný datový model pro živá data ze sériové linky i pro HDF5 logy.
  * Vše je sloupcové (pole časů + pole hodnot), časy jsou Unix ms.
@@ -58,6 +60,8 @@ export interface Dataset {
   label: string;
   /** Chybí u logů, které identifikaci zařízení neobsahují. */
   device?: DeviceInfo;
+  /** Kalibrace geometrie all-sky ($ALLSKY ze zařízení, v HDF5 atribut `allsky_calibration`). */
+  allsky?: CalibrationInfo;
   clouds: CloudData[];
   hygro: HygroData;
   lights: LightData[];

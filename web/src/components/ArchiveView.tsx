@@ -149,6 +149,8 @@ export function ArchiveView() {
   const [loadingList, setLoadingList] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Soubory, které se nepodařilo načíst (zbytek období se zobrazí). */
+  const [skipped, setSkipped] = useState<string[]>([]);
   const [linkCopied, setLinkCopied] = useState(false);
 
   // Každé nové načtení zneplatní výsledky těch rozběhnutých dříve.
@@ -162,17 +164,24 @@ export function ArchiveView() {
     setSelected(names);
     writeParams({ files: names.length > 0 ? names.join(',') : null });
     if (names.length === 0) {
+      setSkipped([]);
       setData(null);
       setLoadingFile(false);
       return;
     }
     setLoadingFile(true);
     setError(null);
+    setSkipped([]);
     try {
       const byName = new Map(files.map((f) => [f.filename, f]));
       const entries = names.map((n) => byName.get(n)).filter((e): e is H5FileEntry => !!e);
-      const parsed = await Promise.all(entries.map(loadEntry));
+      // Vadný soubor (prázdný, poškozený) nesmí shodit celé období — přeskočí se.
+      const results = await Promise.allSettled(entries.map(loadEntry));
       if (token !== fileToken.current) return;
+      const parsed = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+      const failures = results.flatMap((r) => (r.status === 'rejected' ? [errorText(r.reason)] : []));
+      if (parsed.length === 0) throw new Error(failures.join('\n'));
+      setSkipped(failures);
       setData(mergeDatasets(parsed));
     } catch (e) {
       if (token !== fileToken.current) return;
@@ -427,6 +436,18 @@ export function ArchiveView() {
 
       {busy && <div className="status-banner">Loading data…</div>}
       {error && <div className="error-banner">{error}</div>}
+      {!busy && !error && skipped.length > 0 && (
+        <div className="error-banner">
+          {skipped.length === 1 ? 'One file was skipped' : `${skipped.length} files were skipped`}:
+          <br />
+          {skipped.map((reason) => (
+            <span key={reason}>
+              {reason}
+              <br />
+            </span>
+          ))}
+        </div>
+      )}
       {!busy && !error && hasFiles && dayFiles.length === 0 && (
         <div className="status-banner">No HDF5 data is available for the selected day.</div>
       )}

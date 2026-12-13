@@ -59,7 +59,7 @@ export function DatasetView({ data, info = [], group }: Props) {
       <section className="card sky-section">
         <h2>Sky thermal map{data.skies.length > 0 ? ` — ${data.skies.map((s) => s.name).join(' and ')}` : ''}</h2>
         {data.skies.length > 0 ? (
-          <SkyPlayer skies={data.skies} onTimeChange={setCursor} />
+          <SkyPlayer skies={data.skies} calibration={data.allsky} onTimeChange={setCursor} />
         ) : (
           <div className="status-banner">The recording contains no sky thermal maps.</div>
         )}

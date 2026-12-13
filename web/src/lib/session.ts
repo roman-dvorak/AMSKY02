@@ -4,6 +4,7 @@
  */
 import type { CloudMetaMsg, CloudMsg, HelloMsg, HygroMsg, LightMsg } from './protocol';
 import { parseLine } from './protocol';
+import type { CalibrationInfo } from './allsky';
 import type { CloudData, Dataset, DeviceInfo, LightData, SkyData } from './types';
 import { emptyCloud, emptyDataset, emptyLight, emptySky } from './types';
 
@@ -56,6 +57,8 @@ export class LiveSession {
   data: Dataset = emptyDataset('Live recording');
   latest: Latest = emptyLatest();
   device: HelloMsg | null = null;
+  /** Poslední kalibrace geometrie all-sky ze zařízení ($ALLSKY). */
+  allsky: CalibrationInfo | null = null;
   log: LogLine[] = [];
   /** Počet přijatých platných datových zpráv od posledního vymazání. */
   messageCount = 0;
@@ -97,6 +100,7 @@ export class LiveSession {
   clear(): void {
     this.data = emptyDataset('Live recording');
     if (this.device) this.data.device = deviceInfo(this.device);
+    if (this.allsky) this.data.allsky = this.allsky;
     this.latest = emptyLatest();
     this.messageCount = 0;
     this.errorCount = 0;
@@ -160,6 +164,12 @@ export class LiveSession {
       case 'hello':
         this.device = msg;
         this.data.device = deviceInfo(msg);
+        this.addLog('rx', line.trim(), now);
+        break;
+
+      case 'allsky':
+        this.allsky = msg.calibration;
+        this.data.allsky = msg.calibration;
         this.addLog('rx', line.trim(), now);
         break;
 

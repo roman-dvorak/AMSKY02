@@ -3,6 +3,8 @@
  * Slouží k vyzkoušení aplikace a k vývoji v prohlížečích bez Web Serial.
  */
 
+import { DEFAULT_CALIBRATION, formatAllSkyLine } from './allsky';
+
 const ROWS = 24;
 const COLS = 32;
 
@@ -29,6 +31,7 @@ export function demoHello(): string[] {
     '# Serial Number: DEMO000000000000',
     '# FW Version: demo',
     '$HELLO,AMSKY02B,DEMO000000000000,demo,0000000,demo',
+    formatAllSkyLine({ source: 'default', values: DEFAULT_CALIBRATION }),
   ];
 }
 

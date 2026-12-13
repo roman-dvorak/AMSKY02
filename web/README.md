@@ -49,9 +49,23 @@ ukládají jen do `localStorage` prohlížeče.
 /hygro/      temp, hum, time
 ```
 
+Kalibrace geometrie all-sky je atribut kořene `allsky_calibration` (JSON `{klíč: hodnota}`
+se stejnými klíči jako firmware, viz níže).
+
 Čtou se i starší logy (`/sky`, `/light` bez indexu, mapa 16×12). Záznam stažený
 z webu navíc nese `lux` a `sqm` tak, jak je spočítal firmware; u logů bez nich
 se lux a SQM přepočítávají z raw hodnot (`src/lib/light.ts`).
+
+### Mapa oblohy
+
+Nad mapou je přepínač **Sensor grid / All-sky simple / All-sky calibrated**. All-sky
+promítne oba snímky do kruhu oblohy (poloměr ∝ zenitová vzdálenost) s kružnicemi výšek,
+světovými stranami a obrysy zorných polí; tooltip pod kurzorem ukazuje výšku, azimut a
+zdrojové pixely. Kalibrační konstanty (překryv ~18°, azimut, model čočky, montáž a
+zamíření senzorů) drží zařízení v EEPROM a posílá je zprávou `$ALLSKY`; v archivu se berou
+ze záznamu. Panel **Geometry…** je umožňuje upravit a při připojení přes USB zapsat do
+zařízení (`allsky_set …`, `allsky_save`). Bez zařízení a bez kalibrace v záznamu platí
+hodnoty uložené v prohlížeči.
 
 ## Vývoj
 
@@ -94,5 +108,6 @@ src/lib/hdf5.ts            čtení a zápis HDF5 (h5wasm, načítá se až při 
 src/lib/archive.ts         výpis adresáře, výběr dne/noci
 src/lib/sources.ts         zadané zdroje archivu (poslední, připnuté)
 src/lib/sky.ts             skládání map senzorů, palety, rozsah škály
+src/lib/allsky.ts          all-sky projekce obou MLX90642 (stejný model jako sw/amsky_allsky.py)
 src/components/            pohledy Live / Archive / Files, grafy, mapa oblohy
 ```

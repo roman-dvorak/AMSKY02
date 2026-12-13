@@ -68,4 +68,16 @@ describe('HDF5 logs', () => {
   it('rejects a file that is not HDF5', async () => {
     await expect(parseH5('bad.h5', new Uint8Array([1, 2, 3, 4]))).rejects.toThrow(/not a valid HDF5 file/);
   });
+
+  it('keeps the all-sky calibration from $ALLSKY in an exported recording', async () => {
+    const session = new LiveSession();
+    demoHello().forEach((line) => session.ingestLine(line, 1_700_000_000_000));
+    session.ingestLine('$ALLSKY,1,eeprom,overlap=17.25,s2_roll=1.5', 1_700_000_000_000);
+    demoTick(0, true).forEach((line) => session.ingestLine(line, 1_700_000_001_000));
+    const back = await parseH5('export.h5', await writeH5(session.data));
+    expect(back.allsky?.source).toBe('file');
+    expect(back.allsky?.values.overlap).toBe(17.25);
+    expect(back.allsky?.values.s2_roll).toBe(1.5);
+    expect(back.allsky?.values.half_y).toBe(41.5);
+  });
 });
