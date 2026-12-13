@@ -37,6 +37,13 @@ import serial
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtWidgets, QtCore, QtGui
 
+from amsky_allsky import (
+    AllSkyConfig, AllSkyProjector, MODES as ALLSKY_MODES,
+    CAL_HALF_X, CAL_HALF_Y, CAL_K_X, CAL_K_Y,
+    altitude_circle, cardinal_positions,
+    parse_allsky_line, device_calibration, apply_device_calibration,
+)
+
 try:
     import h5py
     HDF5_AVAILABLE = True
@@ -1029,6 +1036,15 @@ class HeadlessRunner:
                       f"FW {info.get('fw_version', '?')}", flush=True)
             return
 
+        if s.startswith("$ALLSKY,"):
+            cal = parse_allsky_line(s)
+            if cal is not None:
+                self.device_info = {**self.device_info, "allsky_calibration": json.dumps(cal["values"])}
+                self.current_data["allsky_calibration"] = cal
+                if self.logger:
+                    self.logger.set_device_info(self.device_info)
+            return
+
         if s.startswith("$thrmap,"):
             result = parse_thrmap(s)
             if result is None:
@@ -1242,10 +1258,223 @@ class ConfigDialog(QtWidgets.QDialog):
         super().accept()
 
 
+class AllSkyDialog(QtWidgets.QDialog):
+    """Nastavení all-sky projekce: režim, překryv/náklon senzorů, orientace, zkreslení.
+
+    Změny se projevují hned (náhled); Cancel vrátí původní nastavení.
+    """
+
+    def __init__(self, cfg: AllSkyConfig, on_change, parent=None, read_device=None, write_device=None):
+        super().__init__(parent)
+        self.setWindowTitle("All-sky geometry")
+        self.original = AllSkyConfig.from_dict(cfg.to_dict())
+        self.on_change = on_change
+        self.read_device = read_device
+        self.write_device = write_device
+        self._loading = True
+
+        outer = QtWidgets.QVBoxLayout(self)
+
+        # --- Kalibrační konstanty v zařízení ---
+        device = QtWidgets.QGroupBox("Calibration constants (stored in the device EEPROM)")
+        drow = QtWidgets.QHBoxLayout(device)
+        self.source_label = QtWidgets.QLabel()
+        drow.addWidget(self.source_label, 1)
+        self.read_btn = QtWidgets.QPushButton("Read from device")
+        self.read_btn.clicked.connect(lambda: self.read_device and self.read_device())
+        drow.addWidget(self.read_btn)
+        self.write_btn = QtWidgets.QPushButton("Write to device")
+        self.write_btn.setToolTip("Zapíše překryv, azimut, model čočky a montáž senzorů do EEPROM (allsky_set + allsky_save).")
+        self.write_btn.clicked.connect(self._write_device)
+        drow.addWidget(self.write_btn)
+        outer.addWidget(device)
+        self.set_source("local settings", False)
+
+        def spin(lo, hi, step=0.5, decimals=1, suffix=" °"):
+            w = QtWidgets.QDoubleSpinBox()
+            w.setRange(lo, hi)
+            w.setSingleStep(step)
+            w.setDecimals(decimals)
+            w.setSuffix(suffix)
+            w.setKeyboardTracking(False)
+            w.valueChanged.connect(self._emit)
+            return w
+
+        # --- Obecné ---
+        general = QtWidgets.QGroupBox("Projection")
+        form = QtWidgets.QFormLayout(general)
+        self.mode_combo = QtWidgets.QComboBox()
+        self.mode_combo.addItem("Simple (linear, typ. FOV 110° × 75°)", "simple")
+        self.mode_combo.addItem("Calibrated (datasheet distortion + pointing)", "calibrated")
+        self.mode_combo.currentIndexChanged.connect(self._emit)
+        form.addRow("Mode:", self.mode_combo)
+        self.overlap_spin = spin(-40, 60)
+        self.overlap_spin.setToolTip("Překryv zorných polí u zenitu; určuje náklon obou senzorů.\n"
+                                     "0 = okraje se potkají v zenitu, záporná hodnota = mezera.")
+        form.addRow("Sensor overlap (device):", self.overlap_spin)
+        self.tilt_label = QtWidgets.QLabel()
+        form.addRow("Resulting tilt:", self.tilt_label)
+        self.blend_combo = QtWidgets.QComboBox()
+        for label, key in (("Feather (fade towards chip edge)", "feather"), ("Average", "average"),
+                           ("Sensor 1 on top", "sensor1"), ("Sensor 2 on top", "sensor2")):
+            self.blend_combo.addItem(label, key)
+        self.blend_combo.currentIndexChanged.connect(self._emit)
+        form.addRow("Overlap blending:", self.blend_combo)
+        self.north_spin = spin(-360, 360, 1.0)
+        self.north_spin.setToolTip("Azimut směru, kam míří senzor 2 (od severu přes východ).")
+        form.addRow("Sensor 2 azimuth (device):", self.north_spin)
+        self.east_left_check = QtWidgets.QCheckBox("East on the left (looking up at the sky)")
+        self.east_left_check.toggled.connect(self._emit)
+        form.addRow("", self.east_left_check)
+        self.zmax_spin = spin(30, 120, 5.0, 0)
+        self.zmax_spin.setToolTip("Zenitová vzdálenost na okraji kruhu (90° = horizont).")
+        form.addRow("Circle edge (zenith dist.):", self.zmax_spin)
+        outer.addWidget(general)
+
+        # --- Senzory ---
+        mounts = QtWidgets.QGroupBox("Sensor mounting (both modes) and pointing error (calibrated) — device constants")
+        grid = QtWidgets.QGridLayout(mounts)
+        heads = ["", "Tilt offset", "Cross offset", "Roll", "Pointing X", "Pointing Y"]
+        for col, text in enumerate(heads):
+            grid.addWidget(QtWidgets.QLabel(f"<b>{text}</b>"), 0, col)
+        self.mount_spins = []
+        for s in range(2):
+            grid.addWidget(QtWidgets.QLabel(f"Sensor {s + 1}"), s + 1, 0)
+            row = {}
+            for col, key in enumerate(("tilt_offset", "cross_offset", "roll", "point_x", "point_y"), start=1):
+                w = spin(-45, 45, 0.5)
+                grid.addWidget(w, s + 1, col)
+                row[key] = w
+            self.mount_spins.append(row)
+        outer.addWidget(mounts)
+
+        # --- Zkreslení ---
+        self.lens_box = QtWidgets.QGroupBox("Calibrated lens model, device constants (θx = Hx·u·(1+kx·v²), θy = Hy·v·(1+ky·u²))")
+        lform = QtWidgets.QFormLayout(self.lens_box)
+        self.half_x_spin = spin(20, 80)
+        self.half_y_spin = spin(15, 60)
+        self.k_x_spin = spin(-0.5, 0.5, 0.005, 3, "")
+        self.k_y_spin = spin(-0.5, 0.5, 0.005, 3, "")
+        lform.addRow("Hx (edge angle, X):", self.half_x_spin)
+        lform.addRow("Hy (edge angle, Y):", self.half_y_spin)
+        lform.addRow("kx (pincushion X):", self.k_x_spin)
+        lform.addRow("ky (pincushion Y):", self.k_y_spin)
+        table_row = QtWidgets.QHBoxLayout()
+        self.table_edit = QtWidgets.QLineEdit()
+        self.table_edit.setPlaceholderText("optional .npz with ax1, ay1, ax2, ay2 [°] per pixel")
+        self.table_edit.editingFinished.connect(self._emit)
+        browse = QtWidgets.QPushButton("Browse...")
+        browse.clicked.connect(self._browse_table)
+        table_row.addWidget(self.table_edit)
+        table_row.addWidget(browse)
+        lform.addRow("Per-pixel table:", table_row)
+        reset = QtWidgets.QPushButton("Datasheet defaults")
+        reset.clicked.connect(self._reset_lens)
+        lform.addRow("", reset)
+        outer.addWidget(self.lens_box)
+
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+        self._load(cfg)
+
+    def _load(self, cfg: AllSkyConfig):
+        self._loading = True
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(cfg.mode)))
+        self.blend_combo.setCurrentIndex(max(0, self.blend_combo.findData(cfg.blend)))
+        self.overlap_spin.setValue(cfg.overlap)
+        self.north_spin.setValue(cfg.north_azimuth)
+        self.east_left_check.setChecked(cfg.east_left)
+        self.zmax_spin.setValue(cfg.zenith_max)
+        for s in range(2):
+            for key, w in self.mount_spins[s].items():
+                w.setValue(getattr(cfg.sensors[s], key))
+        self.half_x_spin.setValue(cfg.lens.half_x)
+        self.half_y_spin.setValue(cfg.lens.half_y)
+        self.k_x_spin.setValue(cfg.lens.k_x)
+        self.k_y_spin.setValue(cfg.lens.k_y)
+        self.table_edit.setText(cfg.pixel_table)
+        self._loading = False
+        self._refresh_state(cfg)
+
+    def config(self) -> AllSkyConfig:
+        cfg = AllSkyConfig.from_dict(self.original.to_dict())
+        cfg.mode = self.mode_combo.currentData()
+        cfg.blend = self.blend_combo.currentData()
+        cfg.overlap = self.overlap_spin.value()
+        cfg.north_azimuth = self.north_spin.value()
+        cfg.east_left = self.east_left_check.isChecked()
+        cfg.zenith_max = self.zmax_spin.value()
+        for s in range(2):
+            for key, w in self.mount_spins[s].items():
+                setattr(cfg.sensors[s], key, w.value())
+        cfg.lens.half_x = self.half_x_spin.value()
+        cfg.lens.half_y = self.half_y_spin.value()
+        cfg.lens.k_x = self.k_x_spin.value()
+        cfg.lens.k_y = self.k_y_spin.value()
+        cfg.pixel_table = self.table_edit.text().strip()
+        return cfg
+
+    def _refresh_state(self, cfg: AllSkyConfig):
+        calibrated = cfg.mode == "calibrated"
+        self.lens_box.setEnabled(calibrated)
+        for s in range(2):
+            for key in ("point_x", "point_y"):
+                self.mount_spins[s][key].setEnabled(calibrated)
+        self.tilt_label.setText(f"S1 {cfg.tilt(0):.1f}°, S2 {cfg.tilt(1):.1f}° from zenith")
+
+    def _emit(self, *_):
+        if self._loading:
+            return
+        cfg = self.config()
+        self._refresh_state(cfg)
+        self.on_change(cfg)
+
+    def _reset_lens(self):
+        self._loading = True
+        self.half_x_spin.setValue(CAL_HALF_X)
+        self.half_y_spin.setValue(CAL_HALF_Y)
+        self.k_x_spin.setValue(CAL_K_X)
+        self.k_y_spin.setValue(CAL_K_Y)
+        self._loading = False
+        self._emit()
+
+    def _browse_table(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Per-pixel angle table", ".", "NumPy archive (*.npz)"
+        )
+        if path:
+            self.table_edit.setText(path)
+            self._emit()
+
+    def set_source(self, source: str, connected: bool):
+        self.source_label.setText(f"Current: {source}" + ("" if connected else "  (no device connected)"))
+        self.read_btn.setEnabled(connected and self.read_device is not None)
+        self.write_btn.setEnabled(connected and self.write_device is not None)
+
+    def calibration_updated(self, cfg: AllSkyConfig):
+        """Zařízení poslalo nové konstanty: převezmi je (Cancel už se k nim vrací)."""
+        self.original = AllSkyConfig.from_dict(cfg.to_dict())
+        self._load(cfg)
+
+    def _write_device(self):
+        if self.write_device is not None:
+            self.write_device(self.config())
+
+    def reject(self):
+        self.on_change(self.original)
+        super().reject()
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, ser=None, vmin=None, vmax=None, rotation=0.0, debug=False,
                  enable_logging=False, enable_http_api=False, device_id="AMSKY02", log_path=None, sqm_zp=12.6,
-                 replay_file=None, replay_speed=1.0, log_rate=None, parent=None):
+                 replay_file=None, replay_speed=1.0, log_rate=None,
+                 allsky_mode=None, allsky_config=None, parent=None):
         super().__init__(parent)
         self.ser = ser
         self.vmin = vmin
@@ -1294,6 +1523,26 @@ class MainWindow(QtWidgets.QMainWindow):
         
         # Režim zobrazení (raw vs calibrated)
         self.show_calibrated = False
+
+        # All-sky projekce: "grid" = obdélníkové zobrazení čipů, jinak režim z ALLSKY_MODES.
+        # Geometrie se ukládá do QSettings, --allsky-config ji jednorázově přepíše.
+        if allsky_config is not None:
+            self.allsky_cfg = allsky_config
+        else:
+            self.allsky_cfg = AllSkyConfig.from_json(self.settings.value("allsky/config", "", type=str) or "{}")
+        stored_projection = self.settings.value("allsky/projection", "grid", type=str)
+        self.projection = allsky_mode or stored_projection
+        if self.projection not in ("grid",) + ALLSKY_MODES:
+            self.projection = "grid"
+        if self.projection in ALLSKY_MODES:
+            self.allsky_cfg.mode = self.projection
+        self.allsky_projector = None
+        self.allsky_frames = (None, None)
+        self.show_allsky_outlines = self.settings.value("allsky/outlines", True, type=bool)
+        # Odkud jsou kalibrační konstanty: zařízení ($ALLSKY) > HDF5 soubor > lokální nastavení
+        self.allsky_source = "config file" if allsky_config is not None else "local settings"
+        self.device_allsky = None   # poslední $ALLSKY ze zařízení {"source", "values"}
+        self.allsky_dialog = None
         
         # Poslední známé hodnoty pro korekci
         self.last_ambient_temp = 20.0  # Ta
@@ -1361,6 +1610,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.calibrated_action.triggered.connect(self.toggle_calibrated)
         view_menu.addAction(self.calibrated_action)
 
+        view_menu.addSeparator()
+        projection_menu = view_menu.addMenu("&Projection")
+        self.projection_group = QtGui.QActionGroup(self)
+        self.projection_group.setExclusive(True)
+        self.projection_actions = {}
+        for key, text, shortcut in (("grid", "Sensor &grid (raw pixels)", "Ctrl+1"),
+                                    ("simple", "All-sky — &simple", "Ctrl+2"),
+                                    ("calibrated", "All-sky — &calibrated", "Ctrl+3")):
+            action = QtGui.QAction(text, self, checkable=True)
+            action.setShortcut(shortcut)
+            action.setChecked(self.projection == key)
+            action.triggered.connect(lambda checked, k=key: checked and self.set_projection(k))
+            self.projection_group.addAction(action)
+            projection_menu.addAction(action)
+            self.projection_actions[key] = action
+
+        self.outlines_action = QtGui.QAction("Show sensor &outlines", self, checkable=True)
+        self.outlines_action.setChecked(self.show_allsky_outlines)
+        self.outlines_action.triggered.connect(self.toggle_allsky_outlines)
+        view_menu.addAction(self.outlines_action)
+
+        allsky_cfg_action = QtGui.QAction("All-sky &geometry...", self)
+        allsky_cfg_action.setShortcut("Ctrl+G")
+        allsky_cfg_action.triggered.connect(self.show_allsky_dialog)
+        view_menu.addAction(allsky_cfg_action)
+
         # --- Central widget s tab widgetem ---
         self.tabs = QtWidgets.QTabWidget()
         self.setCentralWidget(self.tabs)
@@ -1403,10 +1678,16 @@ class MainWindow(QtWidgets.QMainWindow):
         hbox = QtWidgets.QHBoxLayout(content_widget)
         main_vbox.addWidget(content_widget, 1)
 
-        # Levá část: Jeden IR obraz (kombinovaná matice)
+        # Levá část: přepínač zobrazení + jeden IR obraz (kombinovaná matice / all-sky kruh)
+        left = QtWidgets.QWidget()
+        left_vbox = QtWidgets.QVBoxLayout(left)
+        left_vbox.setContentsMargins(0, 0, 0, 0)
+        left_vbox.setSpacing(4)
+        left_vbox.addLayout(self._create_projection_bar())
         self.graphics = pg.GraphicsLayoutWidget()
         self.graphics.setBackground("#1a1a1a")
-        hbox.addWidget(self.graphics, 2)
+        left_vbox.addWidget(self.graphics, 1)
+        hbox.addWidget(left, 2)
 
         # Jeden kombinovaný obraz
         self.view = self.graphics.addViewBox()
@@ -1415,7 +1696,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.view.addItem(self.img_item)
         
         # Text label pro zobrazení hodnoty pod kurzorem
-        self.value_label = pg.TextItem(anchor=(0, 1), color='w', fill=(0, 0, 0, 150))
+        self.value_label = pg.TextItem(anchor=(0, 1), color='w', fill=(0, 0, 0, 200))
+        self.value_label.setZValue(1000)  # vždy nad obrazem i překryvnými prvky
         self.view.addItem(self.value_label)
         self.value_label.setPos(0, 0)
         
@@ -1437,6 +1719,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sensor1_ready = False
         self.sensor2_ready = False
         self.combined_data = np.full((COLS, ROWS * 2), np.nan, dtype=np.float32)
+
+        # All-sky kruh: vlastní ImageItem (řádek = osa y nahoru) v souřadnicích <-1, 1>
+        # (setRect až po setImage - bez obrazu nezná měřítko)
+        self.allsky_item = pg.ImageItem(axisOrder="row-major")
+        self.allsky_item.hoverEvent = self.allsky_hover_event
+        self.view.addItem(self.allsky_item)
+        self.allsky_overlay = []
+        self._apply_projection_view()
         self._update_combined_image()
 
         # Pravá část: textové hodnoty
@@ -1584,31 +1874,58 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(graph_widget, "Graph")
 
     def image_hover_event(self, event):
-        """Zobrazí hodnotu pod kurzorem."""
+        """Zobrazí hodnotu pod kurzorem (mřížka senzorů)."""
         if event.isExit():
             self.value_label.setVisible(False)
             return
-        
+
+        # ImageItem je col-major: pos.x() indexuje osu 0, pos.y() osu 1 matice combined_data
         pos = event.pos()
-        # pos.x() je sloupec (j), pos.y() je řádek (i)
-        j, i = int(pos.x()), int(pos.y())
-        
-        # Kontrola, zda je pozice v rámci obrazu
-        if 0 <= i < self.combined_data.shape[0] and 0 <= j < self.combined_data.shape[1]:
-            value = self.combined_data[i, j]
-            
-            # Určení, který senzor
-            sensor_width = self.combined_data.shape[1] // 2
-            sensor_id = 1 if j < sensor_width else 2
-            local_j = j if sensor_id == 1 else j - sensor_width
-            
+        x, y = int(np.floor(pos.x())), int(np.floor(pos.y()))
+        if 0 <= x < self.combined_data.shape[0] and 0 <= y < self.combined_data.shape[1]:
+            value = self.combined_data[x, y]
+            # combined = hstack(rot90(frame1), rot90(frame2)); rot90: out[i][j] = in[j][COLS-1-i]
+            sensor_id = 1 if y < ROWS else 2
+            row, col = y % ROWS, COLS - 1 - x
+            vtxt = f"{value:.2f}°C" if np.isfinite(value) else "—"
             mode_str = "Cal" if self.show_calibrated else "Raw"
-            self.value_label.setText(f"S{sensor_id} [{i},{local_j}]: {value:.2f}°C ({mode_str})")
-            self.value_label.setPos(j, i)
+            self.value_label.setText(f"S{sensor_id} [{row},{col}]: {vtxt} ({mode_str})")
+            self.value_label.setPos(pos.x(), pos.y())
             self.value_label.setVisible(True)
         else:
             self.value_label.setVisible(False)
-    
+
+    def _create_projection_bar(self):
+        """Přepínač zobrazení přímo nad grafem."""
+        bar = QtWidgets.QHBoxLayout()
+        bar.setContentsMargins(6, 6, 6, 0)
+        bar.addWidget(QtWidgets.QLabel("View:"))
+        self.projection_buttons = QtWidgets.QButtonGroup(self)
+        self.projection_buttons.setExclusive(True)
+        self.projection_button_map = {}
+        for key, text in (("grid", "Sensor grid"), ("simple", "All-sky simple"),
+                          ("calibrated", "All-sky calibrated")):
+            btn = QtWidgets.QPushButton(text)
+            btn.setCheckable(True)
+            btn.setChecked(self.projection == key)
+            btn.clicked.connect(lambda _=False, k=key: self.set_projection(k))
+            self.projection_buttons.addButton(btn)
+            self.projection_button_map[key] = btn
+            bar.addWidget(btn)
+        self.outlines_check = QtWidgets.QCheckBox("Outlines")
+        self.outlines_check.setChecked(self.show_allsky_outlines)
+        self.outlines_check.toggled.connect(self.toggle_allsky_outlines)
+        bar.addWidget(self.outlines_check)
+        geometry_btn = QtWidgets.QPushButton("Geometry…")
+        geometry_btn.clicked.connect(self.show_allsky_dialog)
+        bar.addWidget(geometry_btn)
+        bar.addStretch()
+        self.allsky_source_label = QtWidgets.QLabel()
+        self.allsky_source_label.setStyleSheet("color: #888;")
+        bar.addWidget(self.allsky_source_label)
+        self._update_allsky_source_label()
+        return bar
+
     def create_table_tab(self):
         """Vytvoří druhou kartu s tabulkou dat."""
         table_widget = QtWidgets.QWidget()
@@ -1872,6 +2189,12 @@ class MainWindow(QtWidgets.QMainWindow):
                       f"FW {info.get('fw_version', '?')}")
             return
 
+        if s.startswith("$ALLSKY,"):
+            cal = parse_allsky_line(s)
+            if cal is not None:
+                self._on_device_allsky(cal)
+            return
+
         if s.startswith("$thrmap,"):
             result = parse_thrmap(s)
             if result is not None:
@@ -2049,50 +2372,51 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_combined_image()
     
     def _update_combined_image(self):
-        """Spojí oba senzory do jedné matice s otočením o 90° doleva."""
+        """Spojí oba senzory do jedné matice s otočením o 90° doleva, případně do all-sky kruhu."""
         # Nezobrazuj nic, dokud žádný senzor nemá data
         if not self.sensor1_ready and not self.sensor2_ready:
             return
-        
-        # Otočení o 90° doleva = rot90(frame, k=1)
-        # frame je 12x16, po otočení bude 16x12
-        rotated1 = np.rot90(self.img_data1, k=1)
-        rotated2 = np.rot90(self.img_data2, k=1)
-        
-        # Aplikuj korekci, pokud je zapnuta
+
+        frame1 = self.img_data1
+        frame2 = self.img_data2
+
+        # Aplikuj korekci, pokud je zapnuta (po prvcích, lze tedy před otočením)
         if self.show_calibrated:
             # Potřebujeme Ta (ambient temp) a RH (humidity) a Tchip (Ta z MLX)
             # Pro senzor 1 použijeme last_ta1, pro senzor 2 last_ta2
             if self.last_ta1 is not None:
-                rotated1 = apply_sky_temperature_correction(
-                    rotated1, 
-                    self.last_ambient_temp, 
-                    self.last_humidity, 
-                    self.last_ta1
+                frame1 = apply_sky_temperature_correction(
+                    frame1, self.last_ambient_temp, self.last_humidity, self.last_ta1
                 )
-            
             if self.last_ta2 is not None:
-                rotated2 = apply_sky_temperature_correction(
-                    rotated2, 
-                    self.last_ambient_temp, 
-                    self.last_humidity, 
-                    self.last_ta2
+                frame2 = apply_sky_temperature_correction(
+                    frame2, self.last_ambient_temp, self.last_humidity, self.last_ta2
                 )
-        
-        # Spojíme oba obrazy vedle sebe horizontálně
-        # rotated1: 16x12, rotated2: 16x12 -> combined: 16x24
-        self.combined_data = np.hstack([rotated1, rotated2])
-        
+
+        # Otočení o 90° doleva = rot90(frame, k=1); spojíme oba obrazy vedle sebe
+        self.combined_data = np.hstack([np.rot90(frame1, k=1), np.rot90(frame2, k=1)])
+
+        if self.projection == "grid":
+            item, image = self.img_item, self.combined_data
+        else:
+            self.allsky_frames = (frame1 if self.sensor1_ready else None,
+                                  frame2 if self.sensor2_ready else None)
+            projector = self._get_allsky_projector(frame1.shape)
+            item, image = self.allsky_item, projector.project(self.allsky_frames)
+
         if self.vmin is None or self.vmax is None:
             # Auto mode - vypočti min/max ignorujíce NaN (nepřipravené senzory)
-            valid = self.combined_data[np.isfinite(self.combined_data)]
+            valid = image[np.isfinite(image)]
             if valid.size == 0:
                 return
             levels = (float(valid.min()), float(valid.max()))
-            self.img_item.setImage(self.combined_data, autoLevels=False, levels=levels)
+            item.setImage(image, autoLevels=False, levels=levels)
         else:
             # Fixed mode - použij uživatelem zadané hodnoty
-            self.img_item.setImage(self.combined_data, autoLevels=False)
+            item.setImage(image, autoLevels=False)
+
+        if item is self.allsky_item:
+            item.setRect(QtCore.QRectF(-1, -1, 2, 2))
 
         if (self.vmin is not None and self.vmax is not None) and not self.levels_initialized:
             # Nastav limity pouze jednou při prvním snímku
@@ -2101,7 +2425,211 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.levels_initialized = True
             except Exception:
                 pass
-    
+
+    # --- All-sky projekce ---
+
+    def _get_allsky_projector(self, shape) -> AllSkyProjector:
+        rows, cols = shape
+        p = self.allsky_projector
+        if p is None or p.rows != rows or p.cols != cols:
+            self.allsky_projector = AllSkyProjector(self.allsky_cfg, rows, cols)
+            self._rebuild_allsky_overlay()
+        return self.allsky_projector
+
+    def set_projection(self, key: str):
+        """Přepne mezi mřížkou senzorů a all-sky projekcí (simple / calibrated)."""
+        self.projection = key
+        self.settings.setValue("allsky/projection", key)
+        if key in ALLSKY_MODES and self.allsky_cfg.mode != key:
+            self.allsky_cfg.mode = key
+            self._store_allsky_config()
+            self.allsky_projector = None
+        action = self.projection_actions.get(key)
+        if action is not None and not action.isChecked():
+            action.setChecked(True)
+        btn = self.projection_button_map.get(key)
+        if btn is not None and not btn.isChecked():
+            btn.setChecked(True)
+        self._apply_projection_view()
+        self._update_combined_image()
+
+    def _apply_projection_view(self):
+        allsky = self.projection != "grid"
+        self.img_item.setVisible(not allsky)
+        self.allsky_item.setVisible(allsky)
+        self.hist_lut.setImageItem(self.allsky_item if allsky else self.img_item)
+        self.value_label.setVisible(False)
+        if allsky:
+            self._get_allsky_projector((ROWS, COLS))
+            self._rebuild_allsky_overlay()
+            self.view.setRange(QtCore.QRectF(-1.15, -1.15, 2.3, 2.3), padding=0)
+        else:
+            self._clear_allsky_overlay()
+            self.view.enableAutoRange()
+
+    def _clear_allsky_overlay(self):
+        for item in self.allsky_overlay:
+            self.view.removeItem(item)
+        self.allsky_overlay = []
+
+    def _rebuild_allsky_overlay(self):
+        """Kružnice výšek, světové strany a obrysy zorných polí senzorů."""
+        self._clear_allsky_overlay()
+        if self.projection == "grid" or self.allsky_projector is None:
+            return
+        cfg = self.allsky_cfg
+        grid_pen = pg.mkPen((255, 255, 255, 90), width=1, style=QtCore.Qt.PenStyle.DashLine)
+        horizon_pen = pg.mkPen((255, 255, 255, 160), width=1)
+        for alt in (0, 30, 60):
+            if 90 - alt > cfg.zenith_max + 1e-6:
+                continue
+            x, y = altitude_circle(cfg, alt)
+            curve = pg.PlotCurveItem(x, y, pen=horizon_pen if alt == 0 else grid_pen)
+            self.allsky_overlay.append(curve)
+            label = pg.TextItem(f"{alt}°", color=(200, 200, 200), anchor=(0, 1))
+            rr = (90 - alt) / cfg.zenith_max  # popisek kousek vedle osy sever, ať nekoliduje s N
+            label.setPos(rr * 0.26, rr * 0.966)
+            self.allsky_overlay.append(label)
+        edge = max(1.0, 90.0 / cfg.zenith_max)
+        for name, x, y in cardinal_positions(cfg, radius=min(edge, 1.0) + 0.07):
+            label = pg.TextItem(name, color=(255, 220, 120), anchor=(0.5, 0.5))
+            label.setPos(x, y)
+            self.allsky_overlay.append(label)
+        if self.show_allsky_outlines:
+            colors = ((80, 200, 255), (120, 255, 120))
+            for sensor in (0, 1):
+                x, y = self.allsky_projector.outline(sensor)
+                inside = np.hypot(x, y) <= 1.02
+                x = np.where(inside, x, np.nan)
+                y = np.where(inside, y, np.nan)
+                curve = pg.PlotCurveItem(x, y, pen=pg.mkPen(colors[sensor], width=1.5),
+                                         connect="finite")
+                self.allsky_overlay.append(curve)
+                bx, by = self.allsky_projector.boresight(sensor)
+                tag = pg.TextItem(f"S{sensor + 1}", color=colors[sensor], anchor=(0.5, 0.5))
+                tag.setPos(bx, by)
+                self.allsky_overlay.append(tag)
+        for item in self.allsky_overlay:
+            item.setZValue(10)
+            self.view.addItem(item)
+
+    def toggle_allsky_outlines(self, checked: bool):
+        self.show_allsky_outlines = checked
+        self.settings.setValue("allsky/outlines", checked)
+        for w in (self.outlines_action, self.outlines_check):
+            if w.isChecked() != checked:
+                w.blockSignals(True)
+                w.setChecked(checked)
+                w.blockSignals(False)
+        self._rebuild_allsky_overlay()
+
+    def _update_allsky_source_label(self):
+        label = getattr(self, "allsky_source_label", None)
+        if label is not None:
+            label.setText(f"Calibration: {self.allsky_source}")
+        if self.allsky_dialog is not None:
+            self.allsky_dialog.set_source(self.allsky_source, self.ser is not None)
+
+    def _set_allsky_calibration(self, values: dict, source: str):
+        """Přepíše kalibrační konstanty (ze zařízení nebo ze souboru) a překreslí."""
+        cfg = apply_device_calibration(self.allsky_cfg, values)
+        self.allsky_source = source
+        self._apply_allsky_config(cfg)
+        self._store_allsky_config()
+        self._update_allsky_source_label()
+        if self.allsky_dialog is not None:
+            self.allsky_dialog.calibration_updated(cfg)
+
+    def _on_device_allsky(self, cal: dict):
+        """$ALLSKY ze zařízení: kalibrační konstanty z EEPROM (nebo výchozí/neuložené)."""
+        self.device_allsky = cal
+        self.current_data["allsky_calibration"] = cal
+        self.device_info = {**self.device_info, "allsky_calibration": json.dumps(cal["values"])}
+        if self.logger:
+            self.logger.set_device_info(self.device_info)
+        state = {"eeprom": "saved", "default": "defaults, not saved", "modified": "not saved"}
+        self._set_allsky_calibration(cal["values"], f"device ({state.get(cal['source'], cal['source'])})")
+
+    def _send_device(self, commands):
+        if self.ser is None:
+            return False
+        try:
+            for cmd in commands:
+                if self.debug:
+                    print(f"> {cmd}")
+                self.ser.write((cmd + "\n").encode())
+            return True
+        except serial.SerialException as e:
+            QtWidgets.QMessageBox.warning(self, "Serial", f"Zápis do zařízení selhal: {e}")
+            return False
+
+    def read_allsky_from_device(self):
+        self._send_device(["allsky_get"])
+
+    def write_allsky_to_device(self, cfg: AllSkyConfig):
+        """Zapíše změněné kalibrační konstanty do zařízení a uloží je do EEPROM."""
+        known = (self.device_allsky or {}).get("values", {})
+        cmds = [f"allsky_set {key} {value:.4f}"
+                for key, value in device_calibration(cfg).items()
+                if key not in known or abs(known[key] - value) > 5e-4]
+        self._send_device(cmds + ["allsky_save"])
+
+    def _store_allsky_config(self):
+        self.settings.setValue("allsky/config", self.allsky_cfg.to_json())
+
+    def _apply_allsky_config(self, cfg: AllSkyConfig):
+        """Použije novou geometrii (náhled z dialogu i potvrzení)."""
+        self.allsky_cfg = cfg
+        self.allsky_projector = None
+        if self.projection in ALLSKY_MODES and cfg.mode != self.projection:
+            self.projection = cfg.mode
+            self.projection_actions[cfg.mode].setChecked(True)
+            self.projection_button_map[cfg.mode].setChecked(True)
+            self.settings.setValue("allsky/projection", cfg.mode)
+        if self.projection != "grid":
+            self._get_allsky_projector((ROWS, COLS))
+            self._rebuild_allsky_overlay()
+        self._update_combined_image()
+
+    def show_allsky_dialog(self):
+        dialog = AllSkyDialog(self.allsky_cfg, self._apply_allsky_config, self,
+                              read_device=self.read_allsky_from_device,
+                              write_device=self.write_allsky_to_device)
+        self.allsky_dialog = dialog
+        self._update_allsky_source_label()
+        try:
+            if dialog.exec():
+                self._apply_allsky_config(dialog.config())
+                self._store_allsky_config()
+        finally:
+            self.allsky_dialog = None
+
+    def allsky_hover_event(self, event):
+        """Výška/azimut a zdrojové pixely pod kurzorem v all-sky zobrazení."""
+        if event.isExit() or self.allsky_projector is None:
+            self.value_label.setVisible(False)
+            return
+        # pozice v souřadnicích obrazu (pixely) → rovina <-1, 1>
+        pos = event.pos()
+        n = self.allsky_projector.size
+        px = pos.x() / n * 2 - 1
+        py = pos.y() / n * 2 - 1
+        info = self.allsky_projector.lookup(px, py, self.allsky_frames)
+        if info is None:
+            self.value_label.setVisible(False)
+            return
+        parts = [f"alt {info['alt']:.1f}° az {info['az']:.1f}°"]
+        for src in info["sources"]:
+            value = src["value"]
+            vtxt = f"{value:.2f}°C" if np.isfinite(value) else "—"
+            parts.append(f"S{src['sensor']} [{src['row']},{src['col']}] {vtxt}")
+        if not info["sources"]:
+            parts.append("no sensor")
+        mode_str = "Cal" if self.show_calibrated else "Raw"
+        self.value_label.setText("\n".join(parts) + f" ({mode_str})")
+        self.value_label.setPos(px, py)
+        self.value_label.setVisible(True)
+
     # --- Replay ---
 
     def _open_replay_file_dialog(self):
@@ -2117,6 +2645,14 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             with h5py.File(filepath, 'r') as f:
+                cal_json = f.attrs.get("allsky_calibration")
+                if cal_json is not None:
+                    try:
+                        if isinstance(cal_json, bytes):
+                            cal_json = cal_json.decode()
+                        self._set_allsky_calibration(json.loads(cal_json), f"file {Path(filepath).name}")
+                    except (ValueError, TypeError):
+                        pass
                 # Nový formát: /sky1 a /sky2; starý formát: /sky (jen senzor 1)
                 if 'sky1' in f:
                     sky1_data = f['sky1']['data'][:]
@@ -2369,6 +2905,10 @@ def main():
     parser.add_argument("--vmin", type=float, default=None, help="min. teplota pro barevnou škálu")
     parser.add_argument("--vmax", type=float, default=None, help="max. teplota pro barevnou škálu")
     parser.add_argument("--rotation", type=float, default=0.0, help="rotace obrazu ve stupních")
+    parser.add_argument("--allsky", choices=("grid",) + ALLSKY_MODES, default=None,
+                        help="zobrazení: grid = mřížka senzorů, simple/calibrated = all-sky kruh")
+    parser.add_argument("--allsky-config", type=str, default=None, metavar="JSON",
+                        help="geometrie all-sky projekce (JSON, viz amsky_allsky.AllSkyConfig)")
     parser.add_argument("--debug", action="store_true", help="zobraz všechny zprávy na seriové lince")
     parser.add_argument("--log", action="store_true", help="zapni HDF5 logování při startu")
     parser.add_argument("--api", action="store_true", help="zapni HTTP API při startu")
@@ -2528,6 +3068,13 @@ def main():
     app.setOrganizationName("AstroMeters")
     app.setApplicationName("AMSKY01Viewer")
     
+    allsky_config = None
+    if args.allsky_config:
+        try:
+            allsky_config = AllSkyConfig.from_json(Path(args.allsky_config).read_text())
+        except OSError as e:
+            print(f"Nelze načíst {args.allsky_config}: {e}", file=sys.stderr)
+
     win = MainWindow(
         ser,
         vmin=args.vmin,
@@ -2542,6 +3089,8 @@ def main():
         replay_file=args.replay,
         replay_speed=args.replay_speed,
         log_rate=args.log_rate,
+        allsky_mode=args.allsky,
+        allsky_config=allsky_config,
     )
     win.resize(1100, 650)
     win.show()

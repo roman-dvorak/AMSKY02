@@ -15,7 +15,33 @@ GUI visualizer with PyQt/PyQtGraph for real-time data display:
 ```bash
 python amsky_viewer.py --port /dev/ttyACM0 --baud 115200
 python amsky_viewer.py --port /dev/ttyACM0 --debug  # with communication output
+python amsky_viewer.py --replay log.h5 --allsky calibrated  # all-sky circle
 ```
+
+**All-sky projection** (`View → Projection`, Ctrl+1/2/3; geometry `View → All-sky geometry…`, Ctrl+G):
+both MLX90642 frames are projected into one sky circle (azimuthal equidistant, radius ∝ zenith distance)
+with altitude circles, cardinal points and the field-of-view outline of each sensor. Hovering shows
+altitude/azimuth and the source pixel(s) of each sensor.
+
+- *Simple* – incidence angle linear in pixel index, typical FOV 110° × 75° (MLX90642BCA).
+- *Calibrated* – distortion model fitted to the datasheet bubble diagram
+  (`θx = Hx·u·(1+kx·v²)`, `θy = Hy·v·(1+ky·u²)`, u, v ∈ ⟨−1, 1⟩ at the chip edges), plus per-sensor
+  pointing error compensation (datasheet: up to ±6°). A measured per-pixel table can replace the model:
+  `.npz` with arrays `ax1, ay1, ax2, ay2` (degrees, 24 × 32).
+- *Sensor overlap* sets the tilt of both sensors (`tilt = Hy − overlap/2`; 0 = edges meet at the zenith,
+  negative = gap). Each sensor additionally has tilt/cross offset and roll for mounting errors.
+  Overlapping pixels are blended (feather / average / sensor 1 or 2 on top).
+
+The view switch (*Sensor grid / All-sky simple / All-sky calibrated*, outlines, *Geometry…*) is right above the map.
+
+Calibration constants (overlap, sensor 2 azimuth, lens model, per-sensor mounting and pointing) live in the
+device EEPROM: the firmware sends them as `$ALLSKY` after `$HELLO`, the viewer applies them and stores them
+in the HDF5 log as the file attribute `allsky_calibration`, so replays use the same geometry. In
+*Geometry…* use *Write to device* to save edited constants (`allsky_set` + `allsky_save`). Without a device
+or a log attribute the last known values from the viewer settings are used (default overlap 18°);
+`--allsky-config FILE.json` loads them from a file (same keys as `amsky_allsky.AllSkyConfig`).
+Display options (mode, blending, east left/right, circle edge) are only viewer settings.
+The projection code is in `amsky_allsky.py` (numpy only).
 
 ---
 
