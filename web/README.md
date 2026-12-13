@@ -34,6 +34,22 @@ Server musí stránce povolit čtení hlavičkou CORS, pro Apache např.:
 Header set Access-Control-Allow-Origin "https://viewer.amsky.astrometers.eu"
 ```
 
+Výběr času:
+
+- **Dny s daty** — pás posledních 14 dní; proužek ukazuje, kolik hodin má data.
+  Šipky ‹ › u data skáčou na předchozí / další den s daty.
+- **Časová osa hodin** — klik vybere hodinu, tažení nebo Shift+klik rozsah,
+  Ctrl/⌘+klik přidá či odebere jednu hodinu. *Earlier / Later* posune výběr
+  o jeho délku (přes půlnoc i mezery v datech), *Latest* skočí na nejnovější
+  hodinu. Klávesy `[` `]` posouvají hodiny, `{` `}` dny. Při změně dne
+  zůstanou vybrané stejné hodiny.
+- Prázdné soubory (0 B podle výpisu adresáře, nepovedený upload) jsou na ose
+  šrafované červeně a přeskakují se.
+
+Soubory se stahují nejvýš čtyři najednou s ukazatelem průběhu. Data se
+zobrazují průběžně, jak přibývají, a výběr lze kdykoli změnit — rozběhnuté
+stahování se zruší (*Stop* ponechá to, co se stihlo načíst).
+
 Konkrétní pohled lze sdílet odkazem — parametry `view`, `src`, `date`, `mode`
 (`night` = poledne–poledne) a `files`. Seznam zdrojů a nastavení zobrazení se
 ukládají jen do `localStorage` prohlížeče.
@@ -105,7 +121,8 @@ src/lib/serial.ts          Web Serial: připojení, čtení po řádcích, pří
 src/lib/session.ts         živá relace — poslední hodnoty a historie
 src/lib/liveController.ts  zdroj živých dat (port / simulátor)
 src/lib/hdf5.ts            čtení a zápis HDF5 (h5wasm, načítá se až při potřebě)
-src/lib/archive.ts         výpis adresáře, výběr dne/noci
+src/lib/archive.ts         výpis adresáře (i velikosti souborů), stahování s průběhem
+src/lib/timeline.ts        časová osa hodin, posun výběru, dny s daty
 src/lib/sources.ts         zadané zdroje archivu (poslední, připnuté)
 src/lib/sky.ts             skládání map senzorů, palety, rozsah škály
 src/lib/allsky.ts          all-sky projekce obou MLX90642 (stejný model jako sw/amsky_allsky.py)

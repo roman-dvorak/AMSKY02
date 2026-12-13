@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FetchOptions } from '../lib/archive';
 import { defaultDateInput, fetchFile, filterFilesByDate, listSourceFiles } from '../lib/archive';
 import type { DayMode } from '../lib/dayMode';
-import { addDaysToDateKey, dateKeyToInput, inputToDateKey, parseFileTimestamp, periodDescription, periodLabel } from '../lib/dayMode';
+import { dateKeyToInput, inputToDateKey, periodDescription, periodLabel } from '../lib/dayMode';
 import { parseH5 } from '../lib/hdf5';
 import { mergeDatasets } from '../lib/merge';
 import type { ArchiveSource } from '../lib/sources';
 import { loadSources, normalizeSourceUrl, removeSource, setPinned, sourceLabel, touchSource } from '../lib/sources';
 import type { Dataset, H5FileEntry } from '../lib/types';
+import { isEmptyFile } from '../lib/types';
+import { fileAbsHour, filesPerPeriod, latestHour, periodHours, periodOfAbsHour, shiftNames, shiftSelection } from '../lib/timeline';
 import { readDate, readDayMode, readFiles, readSource, writeParams } from '../lib/urlState';
 import { DatasetView } from './DatasetView';
+import type { FileLoad } from './TimeNavigator';
+import { DateStrip, HourTimeline, LoadProgress } from './TimeNavigator';
 
 const MODE_LABEL: Record<DayMode, string> = {
   daytime: 'Day (midnight to midnight)',
@@ -18,11 +23,17 @@ const MODE_LABEL: Record<DayMode, string> = {
 /** Naposledy rozparsované soubory, aby přepínání výběru nestahovalo znovu. */
 const parsedCache = new Map<string, Dataset>();
 const CACHE_LIMIT = 48;
+/** Počet souběžně stahovaných souborů; zbytek čeká ve frontě a jde zrušit. */
+const CONCURRENCY = 4;
+/** Jak často se během načítání překreslí částečně načtená data. */
+const PARTIAL_UPDATE_MS = 700;
 
-async function loadEntry(entry: H5FileEntry): Promise<Dataset> {
+async function loadEntry(entry: H5FileEntry, options: FetchOptions): Promise<Dataset> {
   const cached = parsedCache.get(entry.url);
   if (cached) return cached;
-  const parsed = await parseH5(entry.filename, await fetchFile(entry));
+  const bytes = await fetchFile(entry, options);
+  options.signal?.throwIfAborted();
+  const parsed = await parseH5(entry.filename, bytes);
   parsedCache.set(entry.url, parsed);
   if (parsedCache.size > CACHE_LIMIT) parsedCache.delete(parsedCache.keys().next().value!);
   return parsed;
@@ -152,6 +163,11 @@ export function ArchiveView() {
   /** Soubory, které se nepodařilo načíst (zbytek období se zobrazí). */
   const [skipped, setSkipped] = useState<string[]>([]);
   const [linkCopied, setLinkCopied] = useState(false);
+  /** Stav načítání jednotlivých vybraných souborů. */
+  const [loads, setLoads] = useState<Record<string, FileLoad>>({});
+  const loadsRef = useRef<Record<string, FileLoad>>({});
+  const loadsFrame = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   // Každé nové načtení zneplatní výsledky těch rozběhnutých dříve.
   const fileToken = useRef(0);
@@ -159,38 +175,116 @@ export function ArchiveView() {
   // Výběr dne a souborů z odkazu, kterým byla stránka otevřena.
   const initialLink = useRef({ date: readDate(), files: readFiles() });
 
-  const selectFiles = useCallback(async (names: string[], files: H5FileEntry[]) => {
-    const token = ++fileToken.current;
-    setSelected(names);
-    writeParams({ files: names.length > 0 ? names.join(',') : null });
-    if (names.length === 0) {
+  /** Průběh se do stavu propisuje nejvýš jednou za snímek obrazovky. */
+  const updateLoad = useCallback((name: string | null, load?: FileLoad) => {
+    if (name === null) loadsRef.current = {};
+    else if (load) loadsRef.current = { ...loadsRef.current, [name]: load };
+    if (loadsFrame.current !== null) return;
+    loadsFrame.current = requestAnimationFrame(() => {
+      loadsFrame.current = null;
+      setLoads(loadsRef.current);
+    });
+  }, []);
+
+  /**
+   * Načte vybrané soubory (nejvýš CONCURRENCY najednou). Nový výběr zruší
+   * rozběhnuté stahování; data se zobrazují průběžně, jak soubory přibývají.
+   */
+  const selectFiles = useCallback(
+    async (names: string[], files: H5FileEntry[]) => {
+      const token = ++fileToken.current;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setSelected(names);
+      writeParams({ files: names.length > 0 ? names.join(',') : null });
+      updateLoad(null);
+      setError(null);
       setSkipped([]);
-      setData(null);
-      setLoadingFile(false);
-      return;
-    }
-    setLoadingFile(true);
-    setError(null);
-    setSkipped([]);
-    try {
+      if (names.length === 0) {
+        setData(null);
+        setLoadingFile(false);
+        return;
+      }
       const byName = new Map(files.map((f) => [f.filename, f]));
       const entries = names.map((n) => byName.get(n)).filter((e): e is H5FileEntry => !!e);
-      // Vadný soubor (prázdný, poškozený) nesmí shodit celé období — přeskočí se.
-      const results = await Promise.allSettled(entries.map(loadEntry));
+      for (const entry of entries) {
+        updateLoad(entry.filename, { state: parsedCache.has(entry.url) ? 'done' : 'queued', loaded: 0, total: null });
+      }
+      setLoadingFile(true);
+
+      const results: (Dataset | undefined)[] = [];
+      const failures: string[] = [];
+      let lastUpdate = 0;
+      let pending: ReturnType<typeof setTimeout> | null = null;
+      const showPartial = () => {
+        pending = null;
+        if (token !== fileToken.current) return;
+        const parsed = results.filter((r): r is Dataset => !!r);
+        if (parsed.length === 0) return;
+        lastUpdate = Date.now();
+        setData(mergeDatasets(parsed));
+      };
+      const partial = () => {
+        if (pending) return;
+        const wait = PARTIAL_UPDATE_MS - (Date.now() - lastUpdate);
+        if (wait <= 0) showPartial();
+        else pending = setTimeout(showPartial, wait);
+      };
+
+      let next = 0;
+      const worker = async () => {
+        while (next < entries.length && !controller.signal.aborted) {
+          const i = next++;
+          const entry = entries[i];
+          updateLoad(entry.filename, { state: 'loading', loaded: 0, total: null });
+          try {
+            results[i] = await loadEntry(entry, {
+              signal: controller.signal,
+              onProgress: (loaded, total) => updateLoad(entry.filename, { state: 'loading', loaded, total }),
+            });
+            if (controller.signal.aborted) return;
+            const previous = loadsRef.current[entry.filename];
+            updateLoad(entry.filename, { state: 'done', loaded: previous?.loaded ?? 0, total: previous?.total ?? null });
+            partial();
+          } catch (e) {
+            if (controller.signal.aborted) return;
+            // Vadný soubor (prázdný, poškozený) nesmí shodit celé období — přeskočí se.
+            failures.push(errorText(e));
+            updateLoad(entry.filename, { state: 'failed', loaded: 0, total: null });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, entries.length) }, worker));
+      if (pending) clearTimeout(pending);
       if (token !== fileToken.current) return;
-      const parsed = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
-      const failures = results.flatMap((r) => (r.status === 'rejected' ? [errorText(r.reason)] : []));
-      if (parsed.length === 0) throw new Error(failures.join('\n'));
-      setSkipped(failures);
-      setData(mergeDatasets(parsed));
-    } catch (e) {
-      if (token !== fileToken.current) return;
-      setData(null);
-      setError(errorText(e));
-    } finally {
-      if (token === fileToken.current) setLoadingFile(false);
-    }
-  }, []);
+
+      const loadedNames = entries.filter((_, i) => results[i]).map((e) => e.filename);
+      const parsed = results.filter((r): r is Dataset => !!r);
+      if (controller.signal.aborted) {
+        // Zastaveno uživatelem: zůstane to, co se stihlo načíst.
+        setSelected(loadedNames);
+        writeParams({ files: loadedNames.length > 0 ? loadedNames.join(',') : null });
+        const done = loadsRef.current;
+        updateLoad(null);
+        entries.forEach((entry, i) => {
+          const load = done[entry.filename];
+          if (results[i] || load?.state === 'failed') updateLoad(entry.filename, load);
+        });
+      }
+      if (parsed.length === 0) {
+        setData(null);
+        if (failures.length > 0) setError([...failures].sort().join('\n'));
+      } else {
+        setSkipped([...failures].sort());
+        setData(mergeDatasets(parsed));
+      }
+      setLoadingFile(false);
+    },
+    [updateLoad],
+  );
+
+  const stopLoading = useCallback(() => abortRef.current?.abort(), []);
 
   /** Přefiltruje soubory na zvolené období a vybere, co se má zobrazit. */
   const applyPeriod = useCallback(
@@ -199,7 +293,9 @@ export function ArchiveView() {
       setDayFiles(period);
       const available = new Set(period.map((f) => f.filename));
       const kept = wanted.filter((n) => available.has(n));
-      void selectFiles(kept.length > 0 ? kept : period.slice(0, 1).map((f) => f.filename), period);
+      // Bez platného výběru se zobrazí poslední hodina období, která má data.
+      const fallback = period.filter((f) => !isEmptyFile(f)).slice(-1);
+      void selectFiles(kept.length > 0 ? kept : fallback.map((f) => f.filename), period);
     },
     [selectFiles],
   );
@@ -253,6 +349,8 @@ export function ArchiveView() {
   const closeSource = () => {
     listToken.current++;
     fileToken.current++;
+    abortRef.current?.abort();
+    updateLoad(null);
     setSource(null);
     setData(null);
     setError(null);
@@ -262,33 +360,88 @@ export function ArchiveView() {
     writeParams({ src: null, date: null, mode: null, files: null });
   };
 
+  const periodCounts = useMemo(() => filesPerPeriod(allFiles, mode), [allFiles, mode]);
+  const sourceCount = useMemo(() => Math.max(new Set(allFiles.map((f) => f.source ?? '')).size, 1), [allFiles]);
+
   const changeDate = (next: string) => {
     if (!next) return;
+    // Na jiném dni zůstanou vybrané stejné hodiny.
+    const days = date
+      ? Math.round((Date.parse(`${next}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) / 86_400_000)
+      : 0;
     setDate(next);
     writeParams({ date: next });
-    applyPeriod(allFiles, next, mode, []);
+    applyPeriod(allFiles, next, mode, days !== 0 ? shiftNames(allFiles, selected, days * 24) : selected);
   };
 
   const changeMode = (next: DayMode) => {
     setMode(next);
+    // Období, ve kterém leží vybrané hodiny (noc 12–12 vs. den 0–24).
+    const firstSelected = selected.map(fileAbsHour).find((h): h is number => h !== null);
     const hasCurrent = filterFilesByDate(allFiles, inputToDateKey(date), next).length > 0;
-    const nextDate = hasCurrent ? date : defaultDateInput(allFiles, next);
+    const nextDate =
+      firstSelected !== undefined
+        ? dateKeyToInput(periodOfAbsHour(firstSelected, next))
+        : hasCurrent
+          ? date
+          : defaultDateInput(allFiles, next);
     setDate(nextDate);
     writeParams({ mode: next === 'night' ? 'night' : null, date: nextDate });
-    applyPeriod(allFiles, nextDate, next, []);
+    applyPeriod(allFiles, nextDate, next, selected);
   };
 
-  const shiftDate = (days: number) => changeDate(dateKeyToInput(addDaysToDateKey(inputToDateKey(date), days)));
-
-  const toggleFile = (name: string, checked: boolean) => {
-    const next = new Set(selected);
-    if (checked) next.add(name);
-    else next.delete(name);
-    void selectFiles(
-      dayFiles.map((f) => f.filename).filter((n) => next.has(n)),
-      dayFiles,
-    );
+  /** Předchozí / další den s daty (dny bez souborů se přeskočí). */
+  const neighbourDate = (direction: 1 | -1): string | undefined => {
+    if (!date) return undefined;
+    const current = inputToDateKey(date);
+    const keys = Array.from(periodCounts.keys()).sort();
+    return direction > 0 ? keys.find((k) => k > current) : keys.filter((k) => k < current).pop();
   };
+  const shiftDate = (direction: 1 | -1) => {
+    const target = neighbourDate(direction);
+    if (target) changeDate(dateKeyToInput(target));
+  };
+
+  /** Přejde na zadané soubory a podle hodiny `anchor` zvolí období. */
+  const goTo = (target: { names: string[]; anchor: number } | null) => {
+    if (!target) return;
+    const nextDate = dateKeyToInput(periodOfAbsHour(target.anchor, mode));
+    setDate(nextDate);
+    writeParams({ date: nextDate });
+    applyPeriod(allFiles, nextDate, mode, target.names);
+  };
+
+  const stepHours = (direction: 1 | -1) => goTo(shiftSelection(allFiles, selected, direction));
+
+  // Klávesy [ a ] posouvají výběr hodin, { a } (Shift) celý den.
+  const keyActions = useRef({ stepHours, shiftDate });
+  keyActions.current = { stepHours, shiftDate };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const actions = keyActions.current;
+      if (event.key === '[') actions.stepHours(-1);
+      else if (event.key === ']') actions.stepHours(1);
+      else if (event.key === '{') actions.shiftDate(-1);
+      else if (event.key === '}') actions.shiftDate(1);
+      else return;
+      event.preventDefault();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      if (loadsFrame.current !== null) cancelAnimationFrame(loadsFrame.current);
+    },
+    [],
+  );
 
   const copyLink = async () => {
     try {
@@ -311,19 +464,14 @@ export function ArchiveView() {
     );
   }
 
-  const busy = loadingList || loadingFile;
   const fileLabel = selected.length === 0 ? '—' : selected.length === 1 ? selected[0] : `${selected.length} files`;
   const saved = sources.find((s) => s.url === source);
   const hasFiles = allFiles.length > 0;
-  const multiSource = new Set(dayFiles.map((f) => f.source ?? '')).size > 1;
-
-  /** Hodinové soubory se nabízejí jako krátké štítky s hodinou; celé jméno je v nápovědě. */
-  const chipLabel = (file: H5FileEntry): string => {
-    const stamp = parseFileTimestamp(file.filename);
-    if (!stamp) return file.filename;
-    const hour = `${String(stamp.hour).padStart(2, '0')}:00`;
-    return multiSource && file.source ? `${file.source} ${hour}` : hour;
-  };
+  const dateKey = date ? inputToDateKey(date) : '';
+  const hours = dateKey ? periodHours(dateKey, mode) : [];
+  const canStep = selected.length > 0;
+  const usableDayFiles = dayFiles.filter((f) => !isEmptyFile(f));
+  const emptyCount = dayFiles.length - usableDayFiles.length;
 
   return (
     <>
@@ -369,7 +517,6 @@ export function ArchiveView() {
                     className={mode === m ? 'active' : ''}
                     title={MODE_LABEL[m]}
                     onClick={() => mode !== m && changeMode(m)}
-                    disabled={busy}
                   >
                     {m === 'daytime' ? 'Day' : 'Night'}
                   </button>
@@ -379,64 +526,80 @@ export function ArchiveView() {
             <label className="field">
               <span className="label">{periodLabel(mode)}</span>
               <span className="date-row">
-                <button type="button" onClick={() => shiftDate(-1)} disabled={busy || !date} aria-label="Previous day">
+                <button type="button" onClick={() => shiftDate(-1)} disabled={!neighbourDate(-1)} aria-label="Previous day" title="Previous day with data ({)">
                   ‹
                 </button>
-                <input type="date" value={date} onChange={(e) => changeDate(e.target.value)} disabled={busy} />
-                <button type="button" onClick={() => shiftDate(1)} disabled={busy || !date} aria-label="Next day">
+                <input type="date" value={date} onChange={(e) => changeDate(e.target.value)} />
+                <button type="button" onClick={() => shiftDate(1)} disabled={!neighbourDate(1)} aria-label="Next day" title="Next day with data (})">
                   ›
                 </button>
               </span>
             </label>
+            <div className="field date-strip-field">
+              <span className="label">Days with data</span>
+              <DateStrip
+                counts={periodCounts}
+                selected={dateKey}
+                perPeriod={24 * sourceCount}
+                onPick={(key) => changeDate(dateKeyToInput(key))}
+              />
+            </div>
 
             <div className="field file-selector">
               <div className="header">
                 <span className="label">
-                  Hourly files (UTC) · {selected.length} of {dayFiles.length} selected
+                  Hours (UTC) · {selected.length} of {usableDayFiles.length} selected
+                  {emptyCount > 0 && ` · ${emptyCount} empty`}
                 </span>
                 <div className="actions">
+                  <button type="button" onClick={() => stepHours(-1)} disabled={!canStep} title="Previous hours ([)">
+                    ‹ Earlier
+                  </button>
+                  <button type="button" onClick={() => stepHours(1)} disabled={!canStep} title="Next hours (])">
+                    Later ›
+                  </button>
+                  <button type="button" onClick={() => goTo(latestHour(allFiles))} title="Newest hour in the archive">
+                    Latest
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
                       void selectFiles(
-                        dayFiles.map((f) => f.filename),
+                        usableDayFiles.map((f) => f.filename),
                         dayFiles,
                       )
                     }
-                    disabled={busy || dayFiles.length === 0}
+                    disabled={usableDayFiles.length === 0}
                   >
                     All
                   </button>
-                  <button type="button" onClick={() => void selectFiles([], dayFiles)} disabled={busy || selected.length === 0}>
+                  <button type="button" onClick={() => void selectFiles([], dayFiles)} disabled={selected.length === 0}>
                     None
                   </button>
                 </div>
               </div>
-              <div className={`chips ${busy ? 'disabled' : ''}`}>
-                {dayFiles.map((file) => {
-                  const checked = selected.includes(file.filename);
-                  return (
-                    <label className={`chip ${checked ? 'selected' : ''}`} key={file.url} title={file.filename}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => toggleFile(file.filename, e.target.checked)}
-                        disabled={busy}
-                      />
-                      {chipLabel(file)}
-                    </label>
-                  );
-                })}
-                {dayFiles.length === 0 && <span className="hint">No files for this period.</span>}
-              </div>
+              {dayFiles.length > 0 ? (
+                <HourTimeline
+                  hours={hours}
+                  files={dayFiles}
+                  selected={selected}
+                  loads={loads}
+                  onSelect={(names) => void selectFiles(names, dayFiles)}
+                />
+              ) : (
+                <span className="hint">No files for this period.</span>
+              )}
+              <span className="hint timeline-hint">
+                Click an hour, drag or Shift+click for a range, Ctrl+click to add or remove · keys [ ] hours, {'{ }'} days
+              </span>
             </div>
           </div>
         )}
       </section>
 
-      {busy && <div className="status-banner">Loading data…</div>}
+      <LoadProgress loads={loads} listing={loadingList} onStop={stopLoading} />
       {error && <div className="error-banner">{error}</div>}
-      {!busy && !error && skipped.length > 0 && (
+      {!loadingFile && !error && skipped.length > 0 && (
         <div className="error-banner">
           {skipped.length === 1 ? 'One file was skipped' : `${skipped.length} files were skipped`}:
           <br />
@@ -448,7 +611,7 @@ export function ArchiveView() {
           ))}
         </div>
       )}
-      {!busy && !error && hasFiles && dayFiles.length === 0 && (
+      {!loadingList && !error && hasFiles && dayFiles.length === 0 && (
         <div className="status-banner">No HDF5 data is available for the selected day.</div>
       )}
 

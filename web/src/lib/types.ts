@@ -77,6 +77,13 @@ export interface H5FileEntry {
   filename: string;
   url: string;
   source?: string;
+  /** Velikost z výpisu adresáře v bajtech (přibližná u `12M`), pokud ji server uvádí. */
+  size?: number;
+}
+
+/** Soubor, o kterém výpis adresáře říká, že je prázdný (nepovedený upload). */
+export function isEmptyFile(file: H5FileEntry): boolean {
+  return file.size === 0;
 }
 
 export function emptyCloud(name: string): CloudData {

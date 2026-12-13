@@ -23,16 +23,40 @@ export function parseApacheDirectories(html: string): string[] {
   return out;
 }
 
+const SIZE_UNITS: Record<string, number> = { '': 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 };
+
+/**
+ * Velikost souboru z řádku výpisu: Apache ji dává jako poslední buňku
+ * (`0`, `780K`, `12M`), nginx jako počet bajtů za datem. `-` = neznámá.
+ */
+export function parseListingSize(rest: string): number | undefined {
+  const text = rest
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .trim();
+  const match = text.match(/(?:^|\s)(\d+(?:\.\d+)?)([KMGT]?)\s*$/i);
+  if (!match) return undefined;
+  return Math.round(Number(match[1]) * SIZE_UNITS[match[2].toUpperCase()]);
+}
+
 export function parseApacheFiles(html: string, baseUrl: string, extension: string): H5FileEntry[] {
   const out: H5FileEntry[] = [];
   const seen = new Set<string>();
-  for (const href of hrefs(html)) {
+  for (const match of html.matchAll(/href="([^"]+)"/gi)) {
+    const href = match[1];
     const clean = href.split('?')[0];
     if (!clean.toLowerCase().endsWith(extension)) continue;
     const filename = decodeURIComponent(clean.split('/').pop() ?? '');
     if (!filename || seen.has(filename)) continue;
     seen.add(filename);
-    out.push({ filename, url: `${baseUrl}${encodeURIComponent(filename)}` });
+    const entry: H5FileEntry = { filename, url: `${baseUrl}${encodeURIComponent(filename)}` };
+    // Zbytek řádku za odkazem (do dalšího odkazu nebo konce řádku) nese datum a velikost.
+    const after = html.slice(match.index! + match[0].length);
+    const end = after.search(/\n|<a\s|<\/tr>/i);
+    const rest = (end >= 0 ? after.slice(0, end) : after).replace(/^[^>]*>[^<]*<\/a>/i, '');
+    const size = parseListingSize(rest);
+    if (size !== undefined) entry.size = size;
+    out.push(entry);
   }
   return out;
 }
@@ -74,16 +98,46 @@ export async function listSourceFiles(sourceUrl: string): Promise<H5FileEntry[]>
   return lists.flat().sort((a, b) => a.filename.localeCompare(b.filename));
 }
 
-export async function fetchFile(entry: H5FileEntry): Promise<ArrayBuffer> {
-  const response = await fetch(entry.url, { cache: 'no-store' });
+export interface FetchOptions {
+  signal?: AbortSignal;
+  /** Průběh stahování; `total` je `null`, když ho server neuvádí. */
+  onProgress?(loaded: number, total: number | null): void;
+}
+
+export async function fetchFile(entry: H5FileEntry, options: FetchOptions = {}): Promise<ArrayBuffer> {
+  const { signal, onProgress } = options;
+  const response = await fetch(entry.url, { cache: 'no-store', signal });
   if (!response.ok) throw new Error(`Cannot load file ${entry.filename} (${response.status})`);
-  return response.arrayBuffer();
+  if (!onProgress || !response.body) return response.arrayBuffer();
+  // Při kompresi přenosu content-length neodpovídá rozbaleným datům.
+  const encoded = !!response.headers.get('content-encoding');
+  const length = Number(response.headers.get('content-length'));
+  const total = !encoded && length > 0 ? length : null;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  onProgress(0, total);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    onProgress(loaded, total !== null && loaded <= total ? total : null);
+  }
+  const out = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out.buffer;
 }
 
 /** Dostupná období (YYYYMMDD), nejnovější první. */
 export function listAvailableDates(files: H5FileEntry[], mode: DayMode): string[] {
   const dates = new Set<string>();
   for (const file of files) {
+    if (file.size === 0) continue;
     const parsed = parseFileTimestamp(file.filename);
     if (!parsed) continue;
     dates.add(mode === 'night' ? nightDateKeyForFile(parsed.dateKey, parsed.hour) : parsed.dateKey);

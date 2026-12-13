@@ -34,14 +34,28 @@ export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
   const range = manualRange ?? autoRange;
   const [settings, setSettings] = useSkySettings();
 
-  useEffect(() => {
-    setIndex(0);
-    setPlaying(false);
-    setManualRange(null);
-  }, [skies]);
-
   const frameIndex = Math.min(index, maxIndex);
   const time = master.t[frameIndex];
+
+  // Při doplnění dat (postupné načítání dalších hodin) zůstane přehrávač na
+  // stejném čase; nová data bez toho času začnou od prvního snímku.
+  const lastTime = useRef<number | undefined>(undefined);
+  lastTime.current = time;
+  const firstSkies = useRef(true);
+  useEffect(() => {
+    if (firstSkies.current) {
+      firstSkies.current = false;
+      return;
+    }
+    const previous = lastTime.current;
+    const t = master.t;
+    const keep = previous !== undefined && t.length > 0 && previous >= t[0] && previous <= t[t.length - 1];
+    setIndex(keep ? Math.max(indexAtTime(t, previous), 0) : 0);
+    if (!keep) {
+      setPlaying(false);
+      setManualRange(null);
+    }
+  }, [skies, master]);
 
   useEffect(() => {
     if (!playing) return;

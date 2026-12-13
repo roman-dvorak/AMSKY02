@@ -79,3 +79,15 @@ describe('archive sources', () => {
     expect(sorted.map((s) => s.url)).toEqual(['a', 'z', 'c', 'b']);
   });
 });
+
+describe('listing sizes', () => {
+  it('reads Apache size column', async () => {
+    const { parseApacheFiles, parseListingSize } = await import('../src/lib/archive');
+    const html = `<tr><td><a href="A_20261212_10.h5">A_20261212_10.h5</a></td><td align="right">2026-12-12 11:59  </td><td align="right">  0 </td><td>&nbsp;</td></tr>
+<tr><td><a href="A_20261212_11.h5">A_20261212_11.h5</a></td><td align="right">2026-12-12 12:59  </td><td align="right"> 12M</td><td>&nbsp;</td></tr>
+<tr><td><a href="A_20261212_12.h5">A_20261212_12.h5</a></td><td align="right">2026-12-12 13:59  </td><td align="right">  - </td></tr>`;
+    expect(parseApacheFiles(html, 'u/', '.h5').map((f) => f.size)).toEqual([0, 12 * 1024 ** 2, undefined]);
+    expect(parseListingSize('12-Dec-2026 11:59    34567')).toBe(34567);
+    expect(parseListingSize('12-Dec-2026 11:59    -')).toBeUndefined();
+  });
+});
