@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { BUILD, REPO_URL, buildDateText, shortCommit } from '../lib/build';
 import type { ArchiveSource } from '../lib/sources';
-import { loadSources, normalizeSourceUrl, sourceLabel } from '../lib/sources';
+import { loadSources, normalizeSourceUrl, removeSource, setPinned, sourceLabel } from '../lib/sources';
+
+// Obrázky se načítají přímo z webu Astrometers a z README repozitáře.
+const PRODUCT_IMAGE = 'https://astrometers.eu/images/products/AMSKY02_main.webp';
+const LOGO_IMAGE = 'https://github.com/user-attachments/assets/2135c8e6-5789-47cd-ac9b-e2287eecc98f';
 
 const LINKS = {
   astrometers: 'https://astrometers.eu/',
@@ -29,7 +33,7 @@ export function HomeView({
   onOpenArchive(url: string): void;
   onOpenView(view: 'live' | 'archive' | 'files'): void;
 }) {
-  const [sources] = useState<ArchiveSource[]>(loadSources);
+  const [sources, setSources] = useState<ArchiveSource[]>(loadSources);
   const [input, setInput] = useState('');
   const [invalid, setInvalid] = useState(false);
 
@@ -46,12 +50,19 @@ export function HomeView({
   return (
     <div className="home">
       <section className="card home-hero">
+        <a className="home-photo" href={LINKS.product}>
+          <img src={PRODUCT_IMAGE} alt="AMSKY02 sensor" width={1000} height={750} loading="lazy" />
+        </a>
         <div className="home-intro">
+          <a className="home-logo" href={LINKS.astrometers}>
+            <img src={LOGO_IMAGE} alt="Astrometers" width={64} height={64} />
+            <span>Astrometers</span>
+          </a>
           <h2>AMSKY02 — sky quality &amp; cloud sensor</h2>
           <p>
             AMSKY02 from <a href={LINKS.astrometers}>Astrometers</a> measures sky brightness (SQM, mag/arcsec²) and
-            detects clouds from the thermal infrared temperature of the sky, using two MLX90642 cameras that together
-            cover most of the sky. It connects over USB-C or RS485 and fits into observatory automation.
+            detects clouds from the thermal infrared image of the whole sky. It connects over USB-C or RS485 and fits
+            into observatory automation.
           </p>
           <p className="muted">
             This viewer runs entirely in your browser: connect a sensor over USB, browse hourly HDF5 logs published on a
@@ -120,17 +131,35 @@ export function HomeView({
                   <li key={source.url} className="source-item">
                     <button type="button" className="source-open" onClick={() => onOpenArchive(source.url)}>
                       <span className="source-name">
-                        {source.pinned && <span aria-label="pinned">★ </span>}
                         {sourceLabel(source.url)}
                         {source.lastUsed > 0 && <span className="source-when"> · {ago(source.lastUsed)}</span>}
                       </span>
                       <span className="source-url">{source.url}</span>
                     </button>
+                    <button
+                      type="button"
+                      className={`icon-btn ${source.pinned ? 'active' : ''}`}
+                      onClick={() => setSources((list) => setPinned(list, source.url, !source.pinned))}
+                      title={source.pinned ? 'Unpin' : 'Pin — keep in the list permanently'}
+                      aria-label={source.pinned ? `Unpin ${source.url}` : `Pin ${source.url}`}
+                      aria-pressed={source.pinned}
+                    >
+                      {source.pinned ? '★' : '☆'}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setSources((list) => removeSource(list, source.url))}
+                      title="Remove from the list"
+                      aria-label={`Remove ${source.url} from the list`}
+                    >
+                      ✕
+                    </button>
                   </li>
                 ))}
               </ul>
             ) : (
-              <div className="empty">Archives you open are remembered here in this browser.</div>
+              <div className="empty">Archives you open are remembered here in this browser. Pin (☆) the ones you want to keep for good.</div>
             )}
           </div>
         </section>

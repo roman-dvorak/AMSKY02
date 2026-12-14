@@ -1756,8 +1756,9 @@ input[type='range'] {
 
 .home-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(180px, 0.8fr) minmax(0, 1.3fr) minmax(0, 1fr);
   gap: 1.25rem 2rem;
+  align-items: center;
   padding: 1.4rem 1.5rem;
   background:
     radial-gradient(600px 260px at 0% 0%, rgba(79, 127, 232, 0.12), transparent 70%),
@@ -1880,9 +1881,126 @@ input[type='range'] {
   font-size: 0.8rem;
 }
 
+@media (max-width: 1100px) {
+  .home-hero {
+    grid-template-columns: minmax(160px, 0.7fr) minmax(0, 1.3fr);
+  }
+  .home-links {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (max-width: 860px) {
   .home-hero,
   .home-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Úvodní stránka — obrázky */
+
+.home-photo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+
+.home-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 0.7rem;
+  color: var(--soft);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.home-logo img {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  background: #fff;
+}
+
+/* Přehrávač mapy oblohy přichycený ke spodní hraně okna */
+
+.player-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: rgba(8, 12, 22, 0.9);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--border-strong);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.35);
+}
+
+.player-bar-inner {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 0.55rem 1.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.player-bar .sky-time {
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
+
+.player-bar .controls {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.player-bar .controls button {
+  min-width: 2.4rem;
+}
+
+.player-bar .controls .primary {
+  min-width: 4.8rem;
+}
+
+.player-frame,
+.player-speed {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.player-frame {
+  flex: 1 1 260px;
+}
+
+.player-frame input {
+  flex: 1;
+  min-width: 120px;
+}
+
+.player-speed input {
+  width: 110px;
+}
+
+/* Místo pod obsahem, aby ho přehrávač nezakrýval. */
+.app-shell:has(.view:not([hidden]) .player-bar) {
+  padding-bottom: 5.5rem;
+}
+
+@media (max-width: 640px) {
+  .player-bar-inner {
+    padding: 0.5rem 1rem;
+  }
+  .player-speed {
+    display: none;
   }
 }

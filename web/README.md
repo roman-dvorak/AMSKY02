@@ -6,7 +6,7 @@ Běží celá v prohlížeči, nemá žádný backend. Produkční adresa:
 
 | Záložka | Co dělá |
 | --- | --- |
-| **Home** | Úvodní stránka (výchozí, adresa bez parametrů): co je AMSKY02, odkazy na Astrometers, produktovou stránku (koupě), dokumentaci, Python software a zdrojový kód. Políčko pro vložení odkazu na archiv a seznam naposledy otevřených dat. |
+| **Home** | Úvodní stránka (výchozí, adresa bez parametrů): co je AMSKY02, odkazy na Astrometers, produktovou stránku (koupě), dokumentaci, Python software a zdrojový kód. Políčko pro vložení odkazu na archiv a seznam naposledy otevřených dat; připnuté (☆) zůstávají v seznamu natrvalo. |
 | **Live** | Připojí se k senzoru přes USB (Web Serial), ukazuje aktuální hodnoty, teplotní mapu oblohy z obou senzorů a grafy od připojení. Záznam lze stáhnout jako HDF5. Součástí je konzole pro příkazy (`config_show`, `set …`). Místo sériového portu umí číst i HTTP API Python vieweru (`amsky-viewer --api`, výchozí `http://localhost:8080/data.json`) — hodí se, když port drží logger. |
 | **Archive** | Prohlíží hodinové HDF5 logy z adresáře na webu. Adresu adresáře zadává uživatel; naposledy použité zdroje se pamatují a dají se připnout. |
 | **Files** | Otevře HDF5 logy z disku (přetažením nebo výběrem). Soubory se nikam neodesílají. |
@@ -51,8 +51,10 @@ Soubory se stahují nejvýš čtyři najednou s ukazatelem průběhu. Data se
 zobrazují průběžně, jak přibývají, a výběr lze kdykoli změnit — rozběhnuté
 stahování se zruší (*Stop* ponechá to, co se stihlo načíst).
 
-Mapa oblohy je ve výchozím stavu v projekci *All-sky calibrated*; vedle mapy
-je přehrávání, statistiky snímku (střed, min, max, průměr) a ovládání škály.
+Mapa oblohy je nahoře, pod ní grafy. Ve výchozím stavu je v projekci
+*All-sky calibrated*; vedle mapy jsou statistiky snímku (střed, min, max,
+průměr) a ovládání škály. Přehrávač (čas, Play, posuvník snímků, rychlost)
+je přichycený ke spodní hraně okna.
 Rozsah barevné škály má rychlá tlačítka *Frame min–max* a *Recording*,
 *Save range* uloží aktuální rozsah jako předvolbu. Projekce, paleta, ruční
 rozsah i předvolby se pamatují v prohlížeči.

@@ -171,27 +171,6 @@ export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
         <SkyMap panels={panels} range={range} settings={settings} onSettings={setSettings} calibration={calibration ?? null} />
       </div>
       <aside className="sky-player-side">
-        <div className="sky-time">{formatUtc(time)}</div>
-        <div className="controls">
-          <button type="button" onClick={() => setIndex(Math.max(frameIndex - 1, 0))} disabled={frameIndex === 0}>
-            Previous
-          </button>
-          <button type="button" className="primary" onClick={() => setPlaying((p) => !p)}>
-            {playing ? 'Pause' : 'Play'}
-          </button>
-          <button type="button" onClick={() => setIndex(Math.min(frameIndex + 1, maxIndex))} disabled={frameIndex >= maxIndex}>
-            Next
-          </button>
-          <span className="hint">← →</span>
-        </div>
-        <label className="slider-label">
-          Frame {frameIndex + 1} / {maxIndex + 1}
-          <input type="range" min={0} max={maxIndex} value={frameIndex} onChange={(e) => setIndex(Number(e.target.value))} />
-        </label>
-        <label className="slider-label speed-label">
-          Speed {intervalMs} ms/frame
-          <input type="range" min={50} max={2000} step={50} value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))} />
-        </label>
         <table className="sky-stats">
           <thead>
             <tr>
@@ -234,6 +213,33 @@ export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
           extents={extents}
         />
       </aside>
+      {/* Přehrávač je přichycený ke spodní hraně okna, aby šel ovládat i při prohlížení grafů. */}
+      <div className="player-bar" role="group" aria-label="Sky map player">
+        <div className="player-bar-inner">
+          <span className="sky-time">{formatUtc(time)}</span>
+          <div className="controls">
+            <button type="button" onClick={() => setIndex(Math.max(frameIndex - 1, 0))} disabled={frameIndex === 0} aria-label="Previous frame" title="Previous frame (←)">
+              ‹
+            </button>
+            <button type="button" className="primary" onClick={() => setPlaying((p) => !p)}>
+              {playing ? 'Pause' : 'Play'}
+            </button>
+            <button type="button" onClick={() => setIndex(Math.min(frameIndex + 1, maxIndex))} disabled={frameIndex >= maxIndex} aria-label="Next frame" title="Next frame (→)">
+              ›
+            </button>
+          </div>
+          <label className="player-frame">
+            <span>
+              {frameIndex + 1} / {maxIndex + 1}
+            </span>
+            <input type="range" min={0} max={maxIndex} value={frameIndex} onChange={(e) => setIndex(Number(e.target.value))} aria-label="Frame" />
+          </label>
+          <label className="player-speed" title="Playback speed">
+            <span>{intervalMs} ms</span>
+            <input type="range" min={50} max={2000} step={50} value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))} aria-label="Milliseconds per frame" />
+          </label>
+        </div>
+      </div>
     </div>
   );
 }
