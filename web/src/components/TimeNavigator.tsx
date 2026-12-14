@@ -3,7 +3,8 @@ import { absHourParts, fileAbsHour } from '../lib/timeline';
 import type { H5FileEntry } from '../lib/types';
 import { isEmptyFile } from '../lib/types';
 
-export type FileState = 'queued' | 'loading' | 'done' | 'failed';
+/** `preview` = načtený jen náhled (poslední snímek mapy), celý soubor ne. */
+export type FileState = 'queued' | 'loading' | 'preview' | 'done' | 'failed';
 
 export interface FileLoad {
   state: FileState;
@@ -31,7 +32,7 @@ function rowsFor(files: H5FileEntry[]): Row[] {
 
 function fraction(load: FileLoad | undefined): number {
   if (!load) return 0;
-  if (load.state === 'done' || load.state === 'failed') return 1;
+  if (load.state === 'done' || load.state === 'failed' || load.state === 'preview') return 1;
   if (load.state === 'queued') return 0;
   return load.total ? Math.min(load.loaded / load.total, 1) : 0.15;
 }
@@ -181,7 +182,7 @@ export function HourTimeline({
                       ? `${String(hour).padStart(2, '0')}:00 UTC — no file`
                       : empty
                         ? `${file.filename} — empty file (0 bytes)`
-                        : `${file.filename}${file.size ? ` · ${formatBytes(file.size)}` : ''}${load?.state === 'failed' ? ' — failed to load' : ''}`
+                        : `${file.filename}${file.size ? ` · ${formatBytes(file.size)}` : ''}${load?.state === 'failed' ? ' — failed to load' : ''}${load?.state === 'preview' ? ' — preview (last sky frame)' : ''}`
                   }
                   aria-pressed={file ? selectedSet.has(file.filename) : undefined}
                   aria-label={`${String(hour).padStart(2, '0')}:00${row.label ? ` ${row.label}` : ''}`}
@@ -284,7 +285,7 @@ export function LoadProgress({
     );
   }
   const total = items.length;
-  const finished = items.filter((l) => l.state === 'done' || l.state === 'failed').length;
+  const finished = items.filter((l) => l.state === 'done' || l.state === 'failed' || l.state === 'preview').length;
   if (total === 0 || finished === total) return null;
   const failed = items.filter((l) => l.state === 'failed').length;
   const bytes = items.reduce((sum, l) => sum + l.loaded, 0);

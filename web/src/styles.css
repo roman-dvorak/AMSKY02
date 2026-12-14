@@ -619,6 +619,11 @@ h2 {
   background: var(--primary);
 }
 
+/* Jen náhled: přerušovaný proužek. */
+.hour-slot.is-preview .hour-fill {
+  background: repeating-linear-gradient(90deg, var(--primary) 0 4px, transparent 4px 7px);
+}
+
 .hour-slot.is-failed {
   border-color: var(--danger-border);
   background: var(--danger-bg);
@@ -2003,4 +2008,23 @@ input[type='range'] {
   .player-speed {
     display: none;
   }
+}
+
+/* Náhled archivu */
+
+.preview-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+  padding: 0.6rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  border: 1px solid var(--border-strong);
+  font-size: 0.9rem;
+}
+
+.preview-banner .check {
+  margin-left: auto;
+  color: var(--soft);
 }

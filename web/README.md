@@ -47,7 +47,14 @@ Výběr času:
 - Prázdné soubory (0 B podle výpisu adresáře, nepovedený upload) jsou na ose
   šrafované červeně a přeskakují se.
 
-Soubory se stahují nejvýš čtyři najednou s ukazatelem průběhu. Data se
+Nejdřív se z každého vybraného souboru načte jen **náhled** přes HTTP Range
+(worker `src/lib/h5preview.worker.ts`): struktura souboru, všechny malé řady
+(grafy jsou hned kompletní) a z map oblohy jen poslední snímek — asi 1 MB
+z 20 MB hodinového souboru. Všechny snímky se stáhnou tlačítkem *Load all
+frames*, nebo automaticky se zaškrtnutým *Always load all frames*. Když server
+Range nepodporuje (nebo ho nepovolí CORS), stáhne se rovnou celý soubor.
+
+Celé soubory se stahují nejvýš čtyři najednou s ukazatelem průběhu. Data se
 zobrazují průběžně, jak přibývají, a výběr lze kdykoli změnit — rozběhnuté
 stahování se zruší (*Stop* ponechá to, co se stihlo načíst).
 

@@ -15,12 +15,17 @@ import type { CloudData, Dataset, DeviceInfo, LightData, SkyData } from './types
 import { emptyDataset } from './types';
 
 type H5Api = typeof import('h5wasm').default;
-type H5FS = { writeFile(path: string, data: Uint8Array): void; readFile(path: string): Uint8Array; unlink(path: string): void };
+export type H5FS = {
+  writeFile(path: string, data: Uint8Array): void;
+  readFile(path: string): Uint8Array;
+  unlink(path: string): void;
+  createFile(parent: string, name: string, properties: object, canRead: boolean, canWrite: boolean): unknown;
+};
 
 let apiPromise: Promise<{ h5: H5Api; fs: H5FS }> | null = null;
 
 /** h5wasm (≈4 MB včetně wasm) se stahuje až při první práci se souborem. */
-function loadApi(): Promise<{ h5: H5Api; fs: H5FS }> {
+export function loadApi(): Promise<{ h5: H5Api; fs: H5FS }> {
   if (!apiPromise) {
     apiPromise = (async () => {
       const mod = await import('h5wasm');
@@ -132,20 +137,28 @@ function readLight(file: H5File, name: string): LightData | null {
   return light;
 }
 
-function readSky(file: H5File, name: string): SkyData | null {
+function readSky(file: H5File, name: string, lastFrameOnly: boolean): SkyData | null {
   const t = timesMs(file, `${name}/time`);
   const data = dataset(file, `${name}/data`);
   const shape = data?.shape;
   if (!t || !data || !shape || shape.length !== 3) return null;
   const [count, rows, cols] = shape;
+  const n = Math.min(t.length, count);
+  const temp = column(file, `${name}/temp`, n);
+  if (lastFrameOnly) {
+    // Náhled: jen poslední snímek — při čtení po částech se stáhne jediný chunk.
+    if (n === 0) return null;
+    const raw = data.slice([[n - 1, n], [], []]);
+    if (!(raw instanceof Float32Array)) return null;
+    return { name, rows, cols, t: [t[n - 1]], temp: [temp[n - 1]], frames: [raw.slice()] };
+  }
   const raw = data.value;
   if (!(raw instanceof Float32Array)) return null;
-  const n = Math.min(t.length, count);
   const stride = rows * cols;
   const frames = new Array<Float32Array>(n);
   // slice() kopíruje — snímky nesmí ukazovat do paměti wasm, která se uvolní.
   for (let i = 0; i < n; i++) frames[i] = raw.slice(i * stride, (i + 1) * stride);
-  return { name, rows, cols, t: t.slice(0, n), temp: column(file, `${name}/temp`, n), frames };
+  return { name, rows, cols, t: t.slice(0, n), temp, frames };
 }
 
 /** Názvy atributů kořene souboru — shodné s `HDF5Logger` v Pythonu. */
@@ -186,6 +199,40 @@ function readAllSky(file: H5File): CalibrationInfo | undefined {
   }
 }
 
+/**
+ * Přečte otevřený soubor. `lastFrameOnly` načte z map oblohy jen poslední
+ * snímek (náhled); ostatní řady jsou malé, čtou se celé.
+ */
+export function readDataset(file: H5File, filename: string, lastFrameOnly = false): Dataset {
+  const result = emptyDataset(filename);
+  const device = readDevice(file);
+  if (device) result.device = device;
+  const allsky = readAllSky(file);
+  if (allsky) result.allsky = allsky;
+  for (const name of childNames(file, /^cloud\d*$/)) {
+    const cloud = readCloud(file, name);
+    if (cloud) result.clouds.push(cloud);
+  }
+  for (const name of childNames(file, /^light\d*$/)) {
+    const light = readLight(file, name);
+    if (light) result.lights.push(light);
+  }
+  for (const name of childNames(file, /^sky\d*$/)) {
+    const sky = readSky(file, name, lastFrameOnly);
+    if (sky) result.skies.push(sky);
+  }
+  const hygroT = timesMs(file, 'hygro/time');
+  if (hygroT) {
+    const n = Math.min(hygroT.length, floats(file, 'hygro/temp')?.length ?? 0);
+    result.hygro = {
+      t: hygroT.slice(0, n),
+      temp: column(file, 'hygro/temp', n),
+      hum: column(file, 'hygro/hum', n),
+    };
+  }
+  return result;
+}
+
 export async function parseH5(filename: string, input: ArrayBuffer | Uint8Array): Promise<Dataset> {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   // h5wasm u neplatného souboru nevyhodí výjimku při otevření, ale až
@@ -199,32 +246,7 @@ export async function parseH5(filename: string, input: ArrayBuffer | Uint8Array)
   let file: H5File | null = null;
   try {
     file = new h5.File(path, 'r');
-    const result = emptyDataset(filename);
-    const device = readDevice(file);
-    if (device) result.device = device;
-    const allsky = readAllSky(file);
-    if (allsky) result.allsky = allsky;
-    for (const name of childNames(file, /^cloud\d*$/)) {
-      const cloud = readCloud(file, name);
-      if (cloud) result.clouds.push(cloud);
-    }
-    for (const name of childNames(file, /^light\d*$/)) {
-      const light = readLight(file, name);
-      if (light) result.lights.push(light);
-    }
-    for (const name of childNames(file, /^sky\d*$/)) {
-      const sky = readSky(file, name);
-      if (sky) result.skies.push(sky);
-    }
-    const hygroT = timesMs(file, 'hygro/time');
-    if (hygroT) {
-      const n = Math.min(hygroT.length, floats(file, 'hygro/temp')?.length ?? 0);
-      result.hygro = {
-        t: hygroT.slice(0, n),
-        temp: column(file, 'hygro/temp', n),
-        hum: column(file, 'hygro/hum', n),
-      };
-    }
+    const result = readDataset(file, filename);
     return result;
   } finally {
     try {

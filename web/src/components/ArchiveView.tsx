@@ -4,6 +4,8 @@ import { defaultDateInput, fetchFile, filterFilesByDate, listSourceFiles } from 
 import type { DayMode } from '../lib/dayMode';
 import { dateKeyToInput, inputToDateKey, periodDescription, periodLabel } from '../lib/dayMode';
 import { parseH5 } from '../lib/hdf5';
+import { cachedPreview, loadPreview } from '../lib/preview';
+import { useStoredState } from '../lib/storage';
 import { mergeDatasets } from '../lib/merge';
 import type { ArchiveSource } from '../lib/sources';
 import { loadSources, normalizeSourceUrl, removeSource, setPinned, sourceLabel, touchSource } from '../lib/sources';
@@ -165,6 +167,10 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
   const [linkCopied, setLinkCopied] = useState(false);
   /** Stav načítání jednotlivých vybraných souborů. */
   const [loads, setLoads] = useState<Record<string, FileLoad>>({});
+  /** Některé vybrané hodiny jsou zatím jen náhled (poslední snímek mapy). */
+  const [previewOnly, setPreviewOnly] = useState(false);
+  /** Stahovat rovnou všechny snímky map, nebo až na požádání. */
+  const [fullFrames, setFullFrames] = useStoredState<boolean>('amsky.archiveFullFrames', false, (v): v is boolean => typeof v === 'boolean');
   const loadsRef = useRef<Record<string, FileLoad>>({});
   const loadsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -190,8 +196,11 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
    * Načte vybrané soubory (nejvýš CONCURRENCY najednou). Nový výběr zruší
    * rozběhnuté stahování; data se zobrazují průběžně, jak soubory přibývají.
    */
+  const fullFramesRef = useRef(fullFrames);
+  fullFramesRef.current = fullFrames;
+
   const selectFiles = useCallback(
-    async (names: string[], files: H5FileEntry[]) => {
+    async (names: string[], files: H5FileEntry[], full = fullFramesRef.current) => {
       const token = ++fileToken.current;
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -212,15 +221,18 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
         updateLoad(entry.filename, { state: parsedCache.has(entry.url) ? 'done' : 'queued', loaded: 0, total: null });
       }
       setLoadingFile(true);
+      setPreviewOnly(false);
 
       const results: (Dataset | undefined)[] = [];
+      /** Náhledy (všechny řady, z map oblohy jen poslední snímek) do načtení celého souboru. */
+      const previews: (Dataset | undefined)[] = [];
       const failures: string[] = [];
       let lastUpdate = 0;
       let pending: ReturnType<typeof setTimeout> | null = null;
       const showPartial = () => {
         pending = null;
         if (token !== fileToken.current) return;
-        const parsed = results.filter((r): r is Dataset => !!r);
+        const parsed = entries.map((_, i) => results[i] ?? previews[i]).filter((r): r is Dataset => !!r);
         if (parsed.length === 0) return;
         lastUpdate = Date.now();
         setData(mergeDatasets(parsed));
@@ -232,10 +244,42 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
         else pending = setTimeout(showPartial, wait);
       };
 
+      // 1) Náhledy přes HTTP Range — zlomek dat, zobrazí se hned.
+      const needFull = new Set<number>();
+      await Promise.all(
+        entries.map(async (entry, i) => {
+          if (parsedCache.has(entry.url)) {
+            results[i] = parsedCache.get(entry.url);
+            return;
+          }
+          try {
+            const preview = cachedPreview(entry) ?? (await loadPreview(entry, controller.signal));
+            if (controller.signal.aborted) return;
+            previews[i] = preview.data;
+            updateLoad(entry.filename, {
+              state: full ? 'loading' : 'preview',
+              loaded: full ? 0 : preview.bytes,
+              total: full ? null : preview.size,
+            });
+            if (full) needFull.add(i);
+            partial();
+          } catch {
+            // Bez Range (nebo náhled selhal) se soubor stáhne celý.
+            if (!controller.signal.aborted) needFull.add(i);
+          }
+        }),
+      );
+      if (!controller.signal.aborted && previews.some(Boolean) && needFull.size === 0) {
+        if (pending) clearTimeout(pending);
+        showPartial();
+      }
+
+      // 2) Celé soubory (všechny snímky map) — automaticky, nebo jen tam, kde náhled nešel.
+      const fullList = entries.map((_, i) => i).filter((i) => needFull.has(i));
       let next = 0;
       const worker = async () => {
-        while (next < entries.length && !controller.signal.aborted) {
-          const i = next++;
+        while (next < fullList.length && !controller.signal.aborted) {
+          const i = fullList[next++];
           const entry = entries[i];
           updateLoad(entry.filename, { state: 'loading', loaded: 0, total: null });
           try {
@@ -255,12 +299,12 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
           }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, entries.length) }, worker));
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, fullList.length) }, worker));
       if (pending) clearTimeout(pending);
       if (token !== fileToken.current) return;
 
-      const loadedNames = entries.filter((_, i) => results[i]).map((e) => e.filename);
-      const parsed = results.filter((r): r is Dataset => !!r);
+      const loadedNames = entries.filter((_, i) => results[i] || previews[i]).map((e) => e.filename);
+      const parsed = entries.map((_, i) => results[i] ?? previews[i]).filter((r): r is Dataset => !!r);
       if (controller.signal.aborted) {
         // Zastaveno uživatelem: zůstane to, co se stihlo načíst.
         setSelected(loadedNames);
@@ -270,6 +314,7 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
         entries.forEach((entry, i) => {
           const load = done[entry.filename];
           if (results[i] || load?.state === 'failed') updateLoad(entry.filename, load);
+          else if (previews[i]) updateLoad(entry.filename, { state: 'preview', loaded: 0, total: null });
         });
       }
       if (parsed.length === 0) {
@@ -279,6 +324,7 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
         setSkipped([...failures].sort());
         setData(mergeDatasets(parsed));
       }
+      setPreviewOnly(entries.some((_, i) => previews[i] && !results[i]));
       setLoadingFile(false);
     },
     [updateLoad],
@@ -607,6 +653,28 @@ export function ArchiveView({ request }: { request?: { url: string; id: number }
       </section>
 
       <LoadProgress loads={loads} listing={loadingList} onStop={stopLoading} />
+      {(previewOnly || fullFrames) && !loadingList && dayFiles.length > 0 && (
+        <div className="preview-banner">
+          {previewOnly && (
+            <>
+              <span>
+                <strong>Preview</strong> — charts are complete, the sky map shows the last frame of each hour.
+              </span>
+              <button type="button" className="primary" onClick={() => void selectFiles(selected, dayFiles, true)}>
+                Load all frames
+              </button>
+            </>
+          )}
+          <label className="check">
+            <input type="checkbox" checked={fullFrames} onChange={(e) => {
+                setFullFrames(e.target.checked);
+                if (e.target.checked && previewOnly) void selectFiles(selected, dayFiles, true);
+              }}
+            />
+            Always load all frames
+          </label>
+        </div>
+      )}
       {error && <div className="error-banner">{error}</div>}
       {!loadingFile && !error && skipped.length > 0 && (
         <div className="error-banner">
