@@ -4,7 +4,7 @@ import type { DayMode } from './dayMode';
  * Stav v adrese: `view`, a pro archiv `src` (adresa zdroje), `date`, `mode`
  * a `files`, aby šel konkrétní pohled sdílet odkazem.
  */
-export type View = 'live' | 'archive' | 'files';
+export type View = 'home' | 'live' | 'archive' | 'files';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -15,9 +15,9 @@ function params(): URLSearchParams {
 export function readView(): View {
   const p = params();
   const view = p.get('view');
-  if (view === 'live' || view === 'archive' || view === 'files') return view;
+  if (view === 'home' || view === 'live' || view === 'archive' || view === 'files') return view;
   // Odkaz bez `view`, ale s parametry archivu (i z původní aplikace).
-  return p.has('src') || p.has('date') || p.has('files') ? 'archive' : 'live';
+  return p.has('src') || p.has('date') || p.has('files') ? 'archive' : 'home';
 }
 
 export function readDate(): string | null {

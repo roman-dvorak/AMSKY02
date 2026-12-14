@@ -148,7 +148,7 @@ function SourcePicker({
 }
 
 /** Procházení archivu: zdroj zadaný adresou, výběr dne a hodinových souborů. */
-export function ArchiveView() {
+export function ArchiveView({ request }: { request?: { url: string; id: number } | null }) {
   const [sources, setSources] = useState<ArchiveSource[]>(loadSources);
   const [source, setSource] = useState<string | null>(null);
   const [mode, setMode] = useState<DayMode>(readDayMode);
@@ -166,7 +166,7 @@ export function ArchiveView() {
   /** Stav načítání jednotlivých vybraných souborů. */
   const [loads, setLoads] = useState<Record<string, FileLoad>>({});
   const loadsRef = useRef<Record<string, FileLoad>>({});
-  const loadsFrame = useRef<number | null>(null);
+  const loadsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // Každé nové načtení zneplatní výsledky těch rozběhnutých dříve.
@@ -175,15 +175,15 @@ export function ArchiveView() {
   // Výběr dne a souborů z odkazu, kterým byla stránka otevřena.
   const initialLink = useRef({ date: readDate(), files: readFiles() });
 
-  /** Průběh se do stavu propisuje nejvýš jednou za snímek obrazovky. */
+  /** Průběh se do stavu propisuje nejvýš ~15× za sekundu (časovač běží i v neaktivní záložce). */
   const updateLoad = useCallback((name: string | null, load?: FileLoad) => {
     if (name === null) loadsRef.current = {};
     else if (load) loadsRef.current = { ...loadsRef.current, [name]: load };
-    if (loadsFrame.current !== null) return;
-    loadsFrame.current = requestAnimationFrame(() => {
-      loadsFrame.current = null;
+    if (loadsTimer.current !== null) return;
+    loadsTimer.current = setTimeout(() => {
+      loadsTimer.current = null;
       setLoads(loadsRef.current);
-    });
+    }, 60);
   }, []);
 
   /**
@@ -346,6 +346,15 @@ export function ArchiveView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Zdroj zvolený jinde (úvodní stránka) při už otevřeném archivu; požadavek
+  // platný při připojení obslouží výše uvedené čtení adresy.
+  const handledRequest = useRef(request?.id ?? 0);
+  useEffect(() => {
+    if (!request || request.id === handledRequest.current) return;
+    handledRequest.current = request.id;
+    void openSource(request.url);
+  }, [request, openSource]);
+
   const closeSource = () => {
     listToken.current++;
     fileToken.current++;
@@ -438,7 +447,7 @@ export function ArchiveView() {
   useEffect(
     () => () => {
       abortRef.current?.abort();
-      if (loadsFrame.current !== null) cancelAnimationFrame(loadsFrame.current);
+      if (loadsTimer.current !== null) clearTimeout(loadsTimer.current);
     },
     [],
   );

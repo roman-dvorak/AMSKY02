@@ -6,6 +6,7 @@ Běží celá v prohlížeči, nemá žádný backend. Produkční adresa:
 
 | Záložka | Co dělá |
 | --- | --- |
+| **Home** | Úvodní stránka (výchozí, adresa bez parametrů): co je AMSKY02, odkazy na Astrometers, produktovou stránku (koupě), dokumentaci, Python software a zdrojový kód. Políčko pro vložení odkazu na archiv a seznam naposledy otevřených dat. |
 | **Live** | Připojí se k senzoru přes USB (Web Serial), ukazuje aktuální hodnoty, teplotní mapu oblohy z obou senzorů a grafy od připojení. Záznam lze stáhnout jako HDF5. Součástí je konzole pro příkazy (`config_show`, `set …`). Místo sériového portu umí číst i HTTP API Python vieweru (`amsky-viewer --api`, výchozí `http://localhost:8080/data.json`) — hodí se, když port drží logger. |
 | **Archive** | Prohlíží hodinové HDF5 logy z adresáře na webu. Adresu adresáře zadává uživatel; naposledy použité zdroje se pamatují a dají se připnout. |
 | **Files** | Otevře HDF5 logy z disku (přetažením nebo výběrem). Soubory se nikam neodesílají. |
@@ -49,6 +50,12 @@ Výběr času:
 Soubory se stahují nejvýš čtyři najednou s ukazatelem průběhu. Data se
 zobrazují průběžně, jak přibývají, a výběr lze kdykoli změnit — rozběhnuté
 stahování se zruší (*Stop* ponechá to, co se stihlo načíst).
+
+Mapa oblohy je ve výchozím stavu v projekci *All-sky calibrated*; vedle mapy
+je přehrávání, statistiky snímku (střed, min, max, průměr) a ovládání škály.
+Rozsah barevné škály má rychlá tlačítka *Frame min–max* a *Recording*,
+*Save range* uloží aktuální rozsah jako předvolbu. Projekce, paleta, ruční
+rozsah i předvolby se pamatují v prohlížeči.
 
 Konkrétní pohled lze sdílet odkazem — parametry `view`, `src`, `date`, `mode`
 (`night` = poledne–poledne) a `files`. Seznam zdrojů a nastavení zobrazení se
@@ -110,6 +117,10 @@ potřeba:
 3. v **Settings → Pages** vyplnit vlastní doménu a zapnout *Enforce HTTPS*
    (HTTPS je pro Web Serial nutné).
 
+Verze, commit a čas buildu (UTC) jsou vidět v patičce a na úvodní stránce;
+`vite.config.ts` je bere z `package.json`, `GITHUB_SHA` (v CI) nebo `git`.
+Lokální build s necommitnutými změnami ve `web/` má za commitem `+`.
+
 Doménu drží soubor `public/CNAME`. Build používá relativní cesty, takže funguje
 v kořeni domény i v podadresáři.
 
@@ -123,6 +134,7 @@ src/lib/liveController.ts  zdroj živých dat (port / simulátor)
 src/lib/hdf5.ts            čtení a zápis HDF5 (h5wasm, načítá se až při potřebě)
 src/lib/archive.ts         výpis adresáře (i velikosti souborů), stahování s průběhem
 src/lib/timeline.ts        časová osa hodin, posun výběru, dny s daty
+src/lib/build.ts           verze, commit a čas buildu
 src/lib/sources.ts         zadané zdroje archivu (poslední, připnuté)
 src/lib/sky.ts             skládání map senzorů, palety, rozsah škály
 src/lib/allsky.ts          all-sky projekce obou MLX90642 (stejný model jako sw/amsky_allsky.py)

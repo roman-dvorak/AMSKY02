@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CalibrationInfo } from '../lib/allsky';
 import { centerAverage, indexAtTime, skyColorRange } from '../lib/sky';
-import type { ColorRange } from '../lib/sky';
 import { formatUtc } from '../lib/time';
 import type { SkyData } from '../lib/types';
-import { SkyControls, SkyMap, useSkySettings } from './SkyMap';
+import { SkyControls, SkyMap, useSkySettings, useStoredColorRange } from './SkyMap';
 import type { SkyPanel } from './SkyMap';
 
 const CURSOR_EMIT_MS = 100;
@@ -30,7 +29,7 @@ export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
   const [playing, setPlaying] = useState(false);
   const [intervalMs, setIntervalMs] = useState(500);
   const autoRange = useMemo(() => skyColorRange(skies), [skies]);
-  const [manualRange, setManualRange] = useState<ColorRange | null>(null);
+  const [manualRange, setManualRange] = useStoredColorRange();
   const range = manualRange ?? autoRange;
   const [settings, setSettings] = useSkySettings();
 
@@ -51,10 +50,7 @@ export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
     const t = master.t;
     const keep = previous !== undefined && t.length > 0 && previous >= t[0] && previous <= t[t.length - 1];
     setIndex(keep ? Math.max(indexAtTime(t, previous), 0) : 0);
-    if (!keep) {
-      setPlaying(false);
-      setManualRange(null);
-    }
+    if (!keep) setPlaying(false);
   }, [skies, master]);
 
   useEffect(() => {
@@ -123,25 +119,71 @@ export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
     [skies, master, frameIndex, time],
   );
 
+  const stats = useMemo(
+    () =>
+      skies.map((sky, n) => {
+        const pixels = panels[n]?.pixels;
+        const i = sky === master ? frameIndex : time === undefined ? -1 : indexAtTime(sky.t, time);
+        if (!pixels || i < 0) return { name: sky.name, values: null };
+        let min = Infinity;
+        let max = -Infinity;
+        let sum = 0;
+        let count = 0;
+        for (const v of pixels) {
+          if (!Number.isFinite(v)) continue;
+          min = Math.min(min, v);
+          max = Math.max(max, v);
+          sum += v;
+          count++;
+        }
+        const center = centerAverage(pixels, sky.rows, sky.cols);
+        return {
+          name: sky.name,
+          values: { center, min, max, mean: count ? sum / count : NaN, sensor: sky.temp[i], delta: center - sky.temp[i] },
+        };
+      }),
+    [skies, panels, master, frameIndex, time],
+  );
+
   if (master.frames.length === 0) {
     return <div className="status-banner">The recording contains no sky thermal maps.</div>;
   }
 
+  const extents = useMemo(() => {
+    const out = [];
+    const values = stats.flatMap((s) => (s.values ? [s.values] : []));
+    if (values.length > 0) {
+      out.push({
+        label: 'Frame min–max',
+        title: 'Coldest to warmest pixel of the current frame',
+        range: { min: Math.min(...values.map((v) => v.min)), max: Math.max(...values.map((v) => v.max)) },
+      });
+    }
+    out.push({ label: 'Recording', title: 'Whole recording (5th–95th percentile of frames)', range: autoRange });
+    return out;
+  }, [stats, autoRange]);
+
+  const short = (value: number | undefined) => (value !== undefined && Number.isFinite(value) ? value.toFixed(1) : '—');
+
   return (
-    <div className="sky-viewer">
-      <div className="sky-time">{formatUtc(time)}</div>
-      <SkyMap panels={panels} range={range} settings={settings} onSettings={setSettings} calibration={calibration ?? null} />
-      <div className="controls">
-        <button type="button" onClick={() => setIndex(Math.max(frameIndex - 1, 0))} disabled={frameIndex === 0}>
-          Previous
-        </button>
-        <button type="button" className="primary" onClick={() => setPlaying((p) => !p)}>
-          {playing ? 'Pause' : 'Play'}
-        </button>
-        <button type="button" onClick={() => setIndex(Math.min(frameIndex + 1, maxIndex))} disabled={frameIndex >= maxIndex}>
-          Next
-        </button>
-        <span className="hint">← →</span>
+    <div className="sky-player">
+      <div className="sky-player-map">
+        <SkyMap panels={panels} range={range} settings={settings} onSettings={setSettings} calibration={calibration ?? null} />
+      </div>
+      <aside className="sky-player-side">
+        <div className="sky-time">{formatUtc(time)}</div>
+        <div className="controls">
+          <button type="button" onClick={() => setIndex(Math.max(frameIndex - 1, 0))} disabled={frameIndex === 0}>
+            Previous
+          </button>
+          <button type="button" className="primary" onClick={() => setPlaying((p) => !p)}>
+            {playing ? 'Pause' : 'Play'}
+          </button>
+          <button type="button" onClick={() => setIndex(Math.min(frameIndex + 1, maxIndex))} disabled={frameIndex >= maxIndex}>
+            Next
+          </button>
+          <span className="hint">← →</span>
+        </div>
         <label className="slider-label">
           Frame {frameIndex + 1} / {maxIndex + 1}
           <input type="range" min={0} max={maxIndex} value={frameIndex} onChange={(e) => setIndex(Number(e.target.value))} />
@@ -150,16 +192,48 @@ export function SkyPlayer({ skies, calibration, onTimeChange }: Props) {
           Speed {intervalMs} ms/frame
           <input type="range" min={50} max={2000} step={50} value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))} />
         </label>
-      </div>
-      <SkyControls
-        settings={settings}
-        onSettings={setSettings}
-        range={range}
-        auto={manualRange === null}
-        autoLabel="whole recording"
-        onRange={setManualRange}
-        onAuto={() => setManualRange(null)}
-      />
+        <table className="sky-stats">
+          <thead>
+            <tr>
+              <th scope="col">°C</th>
+              {stats.map((s) => (
+                <th scope="col" key={s.name}>
+                  {s.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {(
+              [
+                ['Centre', 'center'],
+                ['Min', 'min'],
+                ['Max', 'max'],
+                ['Mean', 'mean'],
+                ['Sensor', 'sensor'],
+                ['Centre − sensor', 'delta'],
+              ] as const
+            ).map(([label, key]) => (
+              <tr key={key}>
+                <th scope="row">{label}</th>
+                {stats.map((s) => (
+                  <td key={s.name}>{short(s.values?.[key])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <SkyControls
+          settings={settings}
+          onSettings={setSettings}
+          range={range}
+          auto={manualRange === null}
+          autoLabel="whole recording"
+          onRange={setManualRange}
+          onAuto={() => setManualRange(null)}
+          extents={extents}
+        />
+      </aside>
     </div>
   );
 }

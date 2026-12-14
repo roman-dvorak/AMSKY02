@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { ArchiveView } from './components/ArchiveView';
 import { FilesView } from './components/FilesView';
+import { HomeView } from './components/HomeView';
 import { LiveView } from './components/LiveView';
+import { BUILD, REPO_URL, buildDateText, shortCommit } from './lib/build';
 import type { Dataset } from './lib/types';
 import type { View } from './lib/urlState';
 import { readView, writeParams } from './lib/urlState';
 
 const TABS: { id: View; label: string; subtitle: string }[] = [
+  { id: 'home', label: 'Home', subtitle: 'Sky quality & cloud sensor by Astrometers' },
   { id: 'live', label: 'Live', subtitle: 'Live data from a sensor' },
   { id: 'archive', label: 'Archive', subtitle: 'HDF5 logs from a web directory' },
   { id: 'files', label: 'Files', subtitle: 'HDF5 logs from your disk' },
@@ -20,19 +23,38 @@ export function App() {
   // Archiv se připojuje k serveru až při prvním otevření a pak zůstává
   // načtený, aby přepnutí záložky neztratilo výběr.
   const [archiveOpened, setArchiveOpened] = useState(view === 'archive');
+  // Zdroj zvolený na úvodní stránce; `id` odliší opakované otevření téhož.
+  const [archiveRequest, setArchiveRequest] = useState<{ url: string; id: number } | null>(null);
 
   useEffect(() => {
     if (view === 'archive') setArchiveOpened(true);
     // Parametry archivu patří jen k archivu; jinde by v odkazu mátly.
-    writeParams(view === 'archive' ? { view: 'archive' } : { view, ...ARCHIVE_PARAMS });
+    // Úvodní stránka má adresu bez parametrů.
+    writeParams(
+      view === 'archive' ? { view: 'archive' } : { view: view === 'home' ? null : view, ...ARCHIVE_PARAMS },
+    );
   }, [view]);
+
+  const openArchive = (url: string) => {
+    // Nově připojený archiv si zdroj přečte z adresy, už otevřený z `request`.
+    writeParams({ view: 'archive', src: url, date: null, mode: null, files: null });
+    setArchiveRequest((prev) => ({ url, id: (prev?.id ?? 0) + 1 }));
+    setView('archive');
+  };
 
   const current = TABS.find((tab) => tab.id === view)!;
 
   return (
     <div className="app-shell">
       <header className="top-bar">
-        <div className="brand">
+        <a
+          className="brand"
+          href="./"
+          onClick={(e) => {
+            e.preventDefault();
+            setView('home');
+          }}
+        >
           <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
             <circle cx="16" cy="16" r="15" fill="#0f1626" stroke="currentColor" strokeWidth="1.5" />
             <path d="M5 21a11 11 0 0 1 22 0" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -44,7 +66,7 @@ export function App() {
             <h1>AMSKY Viewer</h1>
             <p className="subtitle">{current.subtitle}</p>
           </div>
-        </div>
+        </a>
         <nav className="tabs" aria-label="Data source">
           {TABS.map((tab) => (
             <button
@@ -60,6 +82,11 @@ export function App() {
         </nav>
       </header>
 
+      {view === 'home' && (
+        <main className="view">
+          <HomeView onOpenArchive={openArchive} onOpenView={setView} />
+        </main>
+      )}
       <main className="view" hidden={view !== 'live'}>
         <LiveView
           onOpenRecording={(data) => {
@@ -70,7 +97,7 @@ export function App() {
       </main>
       {archiveOpened && (
         <main className="view" hidden={view !== 'archive'}>
-          <ArchiveView />
+          <ArchiveView request={archiveRequest} />
         </main>
       )}
       {view === 'files' && (
@@ -80,9 +107,15 @@ export function App() {
       )}
 
       <footer className="footer">
+        <a href="https://astrometers.eu/">Astrometers</a>
         <a href="https://astrometers.eu/products/AMSKY02/">AMSKY02</a>
         <a href="https://astrometers.eu/docs/AMSKY/">Documentation</a>
-        <a href="https://github.com/roman-dvorak/AMSKY02">Source code</a>
+        <a href={REPO_URL}>Source code</a>
+        <span className="build-stamp" title={`Viewer v${BUILD.version}, commit ${BUILD.commit || 'unknown'}`}>
+          v{BUILD.version} · build{' '}
+          {BUILD.commit ? <a href={`${REPO_URL}/commit/${BUILD.commit}`}>{shortCommit()}</a> : shortCommit()} ·{' '}
+          <time dateTime={BUILD.date}>{buildDateText()}</time>
+        </span>
       </footer>
     </div>
   );

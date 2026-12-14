@@ -13,7 +13,7 @@ import { formatClock, formatDuration, hourStamp } from '../lib/time';
 import type { Dataset } from '../lib/types';
 import { datasetTimeRange } from '../lib/types';
 import { DatasetCharts } from './DatasetCharts';
-import { SkyControls, SkyMap, useSkySettings } from './SkyMap';
+import { SkyControls, SkyMap, useSkySettings, useStoredColorRange } from './SkyMap';
 import type { SkyPanel } from './SkyMap';
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400];
@@ -81,7 +81,7 @@ export function LiveView({ onOpenRecording }: { onOpenRecording(data: Dataset): 
   const [apiUrlError, setApiUrlError] = useState<string | null>(null);
   const [choice, setChoice] = useStoredState<SourceChoice>('amsky.live.source', serialSupported() ? 'serial' : 'api', isChoice);
   const [command, setCommand] = useState('');
-  const [manualRange, setManualRange] = useState<ColorRange | null>(null);
+  const [manualRange, setManualRange] = useStoredColorRange();
   const [skySettings, setSkySettings] = useSkySettings();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -383,6 +383,7 @@ export function LiveView({ onOpenRecording }: { onOpenRecording(data: Dataset): 
                 autoLabel="current frame"
                 onRange={setManualRange}
                 onAuto={() => setManualRange(null)}
+                extents={[{ label: 'Frame min–max', title: 'Coldest to warmest pixel of the current frame', range: autoRange }]}
               />
             </>
           ) : (

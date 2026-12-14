@@ -40,7 +40,7 @@ export interface SkyViewSettings {
 const DEFAULT_SETTINGS: SkyViewSettings = {
   layout: 'rotated',
   palette: 'thermal',
-  projection: 'grid',
+  projection: 'calibrated',
   blend: 'feather',
   eastLeft: true,
   zenithMax: 90,
@@ -76,10 +76,47 @@ function normalizeSettings(value: unknown): SkyViewSettings {
 
 const isObject = (value: unknown): value is object => !!value && typeof value === 'object';
 
-/** Uspořádání, paleta a projekce jsou společné pro živý pohled i přehrávač. */
+const SETTINGS_KEY = 'amsky.skyView2';
+const LEGACY_SETTINGS_KEY = 'amsky.skyView';
+
+/**
+ * Výchozí hodnota úložiště. Starší verze ukládala celé nastavení včetně
+ * projekce `grid`, i když ji uživatel nikdy nezvolil; z ní se převezme vše
+ * kromě projekce, aby platil nový výchozí all-sky calibrated.
+ */
+function initialSettings(): object {
+  try {
+    const raw = localStorage.getItem(LEGACY_SETTINGS_KEY);
+    if (raw) {
+      const legacy: unknown = JSON.parse(raw);
+      if (isObject(legacy)) return { ...legacy, projection: DEFAULT_SETTINGS.projection };
+    }
+  } catch {
+    /* úložiště nedostupné */
+  }
+  return DEFAULT_SETTINGS;
+}
+
+/** Uspořádání, paleta a projekce jsou společné pro živý pohled i přehrávač a pamatují se v prohlížeči. */
 export function useSkySettings(): [SkyViewSettings, (next: SkyViewSettings) => void] {
-  const [stored, setStored] = useStoredState<object>('amsky.skyView', DEFAULT_SETTINGS, isObject);
+  const [initial] = useState(initialSettings);
+  const [stored, setStored] = useStoredState<object>(SETTINGS_KEY, initial, isObject);
   return [useMemo(() => normalizeSettings(stored), [stored]), setStored];
+}
+
+const isRange = (value: unknown): value is ColorRange | null =>
+  value === null ||
+  (isObject(value) &&
+    Number.isFinite((value as ColorRange).min) &&
+    Number.isFinite((value as ColorRange).max) &&
+    (value as ColorRange).max > (value as ColorRange).min);
+
+/**
+ * Ruční rozsah barevné škály (°C), společný pro všechny pohledy a uložený
+ * v prohlížeči; `null` = automatický rozsah.
+ */
+export function useStoredColorRange(): [ColorRange | null, (range: ColorRange | null) => void] {
+  return useStoredState<ColorRange | null>('amsky.skyRange', null, isRange);
 }
 
 interface Props {
@@ -631,6 +668,20 @@ function GeometryPanel({
   );
 }
 
+export interface RangeExtent {
+  label: string;
+  title?: string;
+  range: ColorRange;
+}
+
+const isRangeList = (value: unknown): value is ColorRange[] => Array.isArray(value) && value.every((r) => r && isRange(r));
+
+const round1 = (value: number) => Math.round(value * 10) / 10;
+
+function rangeText(range: ColorRange): string {
+  return `${range.min.toFixed(1)} … ${range.max.toFixed(1)} °C`;
+}
+
 /** Ovládání zobrazení mapy: uspořádání, paleta a rozsah barevné škály. */
 export function SkyControls({
   settings,
@@ -640,6 +691,7 @@ export function SkyControls({
   autoLabel,
   onRange,
   onAuto,
+  extents = [],
 }: {
   settings: SkyViewSettings;
   onSettings(next: SkyViewSettings): void;
@@ -649,7 +701,18 @@ export function SkyControls({
   autoLabel: string;
   onRange(range: ColorRange): void;
   onAuto(): void;
+  /** Rychlé nastavení rozsahu podle dat (např. min–max snímku). */
+  extents?: RangeExtent[];
 }) {
+  const [presets, setPresets] = useStoredState<ColorRange[]>('amsky.skyRangePresets', [], isRangeList);
+  const current = { min: round1(range.min), max: round1(range.max) };
+  const saved = presets.some((p) => p.min === current.min && p.max === current.max);
+  const savePreset = () => {
+    if (saved || current.max <= current.min) return;
+    setPresets([...presets, current].sort((a, b) => a.min - b.min || a.max - b.max).slice(-8));
+    onRange(current);
+  };
+  const isActive = (r: ColorRange) => !auto && round1(range.min) === r.min && round1(range.max) === r.max;
   const commit = (key: 'min' | 'max') => (value: number) => {
     const next = { ...range, [key]: value };
     if (next.max <= next.min) return false;
@@ -686,6 +749,41 @@ export function SkyControls({
         <input type="checkbox" checked={auto} onChange={(e) => (e.target.checked ? onAuto() : onRange(range))} />
         Auto ({autoLabel})
       </label>
+      <div className="range-buttons" role="group" aria-label="Colour range shortcuts">
+        {extents.map((extent) => {
+          const r = { min: round1(extent.range.min), max: round1(extent.range.max) };
+          return (
+            <button
+              key={extent.label}
+              type="button"
+              className={isActive(r) ? 'active' : ''}
+              title={`${extent.title ?? extent.label}: ${rangeText(r)}`}
+              onClick={() => onRange(r.max > r.min ? r : { min: r.min - 0.5, max: r.max + 0.5 })}
+            >
+              {extent.label}
+            </button>
+          );
+        })}
+        <button type="button" onClick={savePreset} disabled={saved} title={`Save ${rangeText(current)} as a preset`}>
+          {saved ? 'Saved' : 'Save range'}
+        </button>
+        {presets.map((preset) => (
+          <span key={`${preset.min}:${preset.max}`} className={`range-preset${isActive(preset) ? ' active' : ''}`}>
+            <button type="button" onClick={() => onRange(preset)} title="Use this saved range">
+              {preset.min.toFixed(1)} … {preset.max.toFixed(1)}
+            </button>
+            <button
+              type="button"
+              className="range-remove"
+              onClick={() => setPresets(presets.filter((p) => p !== preset))}
+              aria-label={`Remove saved range ${rangeText(preset)}`}
+              title="Remove"
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
