@@ -309,7 +309,7 @@ should be ignored by parsers.
 
 ```
 $HELLO,<model>,<serial>,<fw_version>,<git_hash>,<git_branch>
-$light,<channel>,<lux>,<full_raw>,<ir_raw>,<gain>,<int_time>,<sqm>
+$light,<channel>,<ulux>,<full_raw>,<ir_raw>,<gain>,<int_time>,<sqm>
 $cloud,<sensor_id>,<tl>,<tr>,<bl>,<br>,<center>
 $cloud_meta,<sensor_id>,<vdd>,<ta>
 $hygro,<temperature>,<humidity>,<dew_point>
@@ -319,7 +319,8 @@ $thrmap,<sensor_id>,<pixel0>,...,<pixel767>
 Notes:
 
 - `$light` carries a leading **channel number** (0 or 1) identifying which TSL2591
-  behind the I²C mux produced the reading.
+  behind the I²C mux produced the reading. The next field is the illuminance in
+  **microlux** (0.000001 lx), an integer.
 - `$cloud` and `$cloud_meta` carry a leading **sensor_id** selecting one of the two
   MLX90642 thermal sensors.
 - `$cloud` gives the four corner temperatures and the centre sky temperature in °C.
@@ -379,8 +380,8 @@ The modules are importable, so you can reuse the protocol parsing directly:
 ```python
 from amsky_viewer import parse_light, parse_cloud
 
-channel, lux, full_raw, ir_raw, gain, itime, sqm = parse_light(
-    "$light,0,12.34,1000,200,1,100,21.50"
+channel, ulux, full_raw, ir_raw, gain, itime, sqm = parse_light(
+    "$light,0,8930185,15065,5863,428,600,10.46"
 )
 sensor_id, tl, tr, bl, br, center = parse_cloud(
     "$cloud,1,-20.1,-20.2,-20.3,-20.4,-21.0"

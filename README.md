@@ -107,14 +107,16 @@ $HELLO,AMSKY02B,<serial_number>,<fw_version>,<git_hash>,<git_branch>
 The `$HELLO` message contains structured device identification for automated parsing:
 - `serial_number` - Unique 16-character hex ID from RP2040 chip (e.g., `E6614103E7452D2F`)
 
-### Data Output (every 2 seconds)
+### Data Output
+
+`$light` is sent every 2 seconds, the other messages about 2 times per second.
 
 **Sky Quality (SQM) Data:**
 ```
-$light,<channel>,<lux>,<full_raw>,<ir_raw>,<gain>,<integration_time>,<sqm>
+$light,<channel>,<ulux>,<full_raw>,<ir_raw>,<gain>,<integration_time>,<sqm>
 ```
 - `channel` - TSL2591 channel behind the PCA9543A I²C mux (0 or 1)
-- `lux` - Normalized lux value (2 decimal places)
+- `ulux` - Illuminance in microlux (0.000001 lx), integer. For example, `8930185` is 8.93 lx
 - `full_raw` - Raw full spectrum sensor reading
 - `ir_raw` - Raw infrared sensor reading
 - `gain` - Current sensor gain setting
