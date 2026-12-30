@@ -1,6 +1,6 @@
 # AMSKY02 Modbus Register Map
 
-Register map version 0.1, draft. It can change before the first release.
+Register map version 0.2, draft. It can change before the first release.
 
 ## Communication
 
@@ -58,14 +58,14 @@ Read with function code 0x04. For normal operation read registers 0 to 10.
 | Bit | Meaning |
 |---|---|
 | 0 | CLOUD: clouds are detected from valid data |
-| 4 | ALERT: the alert output is on (OUT is connected to GND) |
+| 4 | OUTPUT_CLOSED: OUT is connected to GND, see [Alert output](#alert-output) |
 | 6 | NOT_READY: no evaluation since start |
 | 7 | FAULT: at least one bit in FAULTS is set |
 | 8 | SAFE: valid data and no clouds. Does not depend on the alert settings |
 
 ### FAULTS bits
 
-With any fault the state is not safe and the alert output is on, if it is enabled.
+With any fault the state is not safe and the output is open. With fault bit 3 the output keeps its last state until the watchdog restarts the sensor.
 
 | Bit | Meaning |
 |---|---|
@@ -103,8 +103,8 @@ Read with function code 0x03, write with 0x06 or 0x10. A new value works at once
 | 0 | `MODBUS_ADDRESS` | 1–247 | 1 | | Address of the sensor |
 | 1 | `BAUD_RATE` | | 192 | 100 Bd | 96, 192, 384, 576 or 1152 |
 | 2 | `SERIAL_FORMAT` | 0–3 | 1 | | 0: 8N1, 1: 8E1, 2: 8O1, 3: 8N2 |
-| 8 | `ALERT_ENABLED` | 0–1 | 1 | | 0: the alert output is always off |
-| 9 | `ALERT_ON_CLOUD` | 0–1 | 1 | | 0: clouds do not switch the alert output on |
+| 8 | `ALERT_ENABLED` | 0–1 | 1 | | 0: the output is always open |
+| 9 | `ALERT_ON_CLOUD` | 0–1 | 1 | | 0: the output is always open |
 | 10 | `ALERT_CLOUD_TEMP` | -10000–10000 | -1500 | 0.01 °C | int16, threshold of `SKY_AMBIENT_DELTA` |
 | 11 | `ALERT_CLOUD_BELOW` | 0–1 | 0 | | 0: a value above the threshold means clouds, 1: below. Clouds are warmer than clear sky, so keep 0 |
 | 12 | `ALERT_CLOUD_HYST` | 0–5000 | 100 | 0.01 °C | Hysteresis |
@@ -148,11 +148,23 @@ Write a command to register 64 `COMMAND`, then read register 65 `COMMAND_RESULT`
 - `apply` applies registers 0 to 2, `config_save` saves registers 0 to 47, `allsky_save` saves registers 48 to 63.
 - `mb <hex without CRC>` handles a Modbus request in the same way as the bus and prints the reply.
 
+## Alert output
+
+| Situation | OUT |
+|---|---|
+| Clear sky, valid data | Closed (connected to GND) |
+| Clouds | Open |
+| Fault or no valid data | Open |
+| Start, no power, broken wire | Open |
+| Output disabled (`ALERT_ENABLED` or `ALERT_ON_CLOUD` is 0) | Open |
+
+**Changed meaning:** firmware up to build `bf120f6` worked the other way, OUT was closed when clouds were detected. Check the wiring and the controller settings before you update an installed sensor. The `$alert` message on USB did not change: 1 still means clouds or no valid data.
+
 ## Safe use
 
 A controller must treat the state as unsafe when the `SAFE` bit is 0, when the sensor does not reply several times in a row, or when `HEARTBEAT` does not change for several seconds.
 
-The watchdog restarts the sensor in about 8 s if one of the processor cores stops. The alert output is on from the start until the first valid evaluation, if it is enabled.
+The watchdog restarts the sensor in about 8 s if one of the processor cores stops. The output is open from the start until the first valid evaluation.
 
 ## Script
 

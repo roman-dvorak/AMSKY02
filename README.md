@@ -178,9 +178,11 @@ Configuration is stored persistently in EEPROM and survives power cycles.
 
 **Alert Configuration:**
 
-The device has a hardware alert output (GPIO 27) that can trigger on cloud detection and/or light levels.
+The device has a hardware output OUT (open collector, GPIO 27). It is connected to GND only when the sky is clear and the data are valid. Clouds, a fault, start-up, no power and a broken wire all leave it open.
 
-- `set alert_enabled <0|1>` - Enable (1) or disable (0) alert output
+> **Changed meaning:** firmware up to build `bf120f6` worked the other way, OUT was closed when clouds were detected. Check the wiring and the controller settings before you update an installed sensor. The `$alert` message did not change: 1 still means clouds or no valid data.
+
+- `set alert_enabled <0|1>` - Enable (1) or disable (0) the output. A disabled output is always open
 - `set alert_cloud_temp <value>` - Threshold of the sky minus ambient temperature in °C (default: -15.0)
 - `set alert_cloud_below <0|1>` - Alert when the difference is < threshold (1) or > threshold (0, default). Clouds are warmer than clear sky, so keep 0
 - `set alert_light_lux <value>` - Light threshold in lux (default: 10.0)
@@ -212,7 +214,7 @@ set alert_cloud_temp -15.0
 set alert_cloud_below 0
 config_save
 ```
-This switches the alert on when the sky is less than 15 °C colder than the ambient air (indicating clouds).
+This opens the output when the sky is less than 15 °C colder than the ambient air (indicating clouds).
 
 **Modbus RTU (RS-485):**
 

@@ -189,7 +189,7 @@ static void publishRegisters(unsigned long now, bool data_ok, bool sky_ok, float
     if (lok) { w[0] = l.full; w[1] = l.ir; w[2] = l.gain; w[3] = l.integration; }
   }
 
-  r[I_STATUS] = (alert_state ? ST_ALERT : 0) | (r[I_FAULTS] ? ST_FAULT : 0);
+  r[I_STATUS] = (digitalRead(TRIGGER_OUT_LED) ? ST_CLOSED : 0) | (r[I_FAULTS] ? ST_FAULT : 0);
   if (data_ok) r[I_STATUS] |= cloud_state ? ST_CLOUD : ST_SAFE;
   r[I_HEARTBEAT] = ++heartbeat;
   r[I_SKY_DELTA] = data_ok ? toI16(dT, 100) : NA16;

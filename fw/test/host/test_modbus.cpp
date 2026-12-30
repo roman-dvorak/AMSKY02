@@ -33,8 +33,8 @@ int main() {
   eq("stav", ask("01 04 00 00 00 02"), "01 04 04 01 00 00 00");
   stale = true;
   eq("stojici mereni neni SAFE", ask("01 04 00 00 00 02"), "01 04 04 00 80 00 08");
-  inReg[I_STATUS] = ST_ALERT | ST_CLOUD;
-  eq("stojici mereni, ALERT zustava", ask("01 04 00 00 00 01"), "01 04 02 00 90");
+  inReg[I_STATUS] = ST_CLOSED | ST_SAFE;
+  eq("stojici mereni, skutecny stav OUT zustava", ask("01 04 00 00 00 01"), "01 04 02 00 90");
   stale = false;
   // ignorované rámce
   eq("spatne CRC", ask("01 04 00 00 00 01", 1, true), "");
@@ -45,7 +45,7 @@ int main() {
   eq("0 registru", ask("01 04 00 00 00 00"), "01 84 03");
   eq("126 registru", ask("01 04 00 00 00 7E"), "01 84 03");
   eq("mezera mapy", ask("01 04 01 0C 00 02"), "01 84 02");
-  eq("identifikace", ask("01 04 01 00 00 06"), "01 04 0C 41 4D 53 4B 59 30 32 42 00 01 00 00");
+  eq("identifikace", ask("01 04 01 00 00 06"), "01 04 0C 41 4D 53 4B 59 30 32 42 00 02 00 00");
   serialNumber = 0xE465C0164B484A2AULL; buildHash = 0x06104598;
   eq("seriove cislo a sestaveni", ask("01 04 01 06 00 07"), "01 04 0E 00 02 E4 65 C0 16 4B 48 4A 2A 06 10 45 98");
   // snímek

@@ -70,11 +70,14 @@ ConfigManager configManager;
 AllSkyCal allskyCal;
 ModbusSettings modbusSettings;
 
-// ALERT výstup (TRIGGER_OUT_LED) - sepnutý při mracích nebo bez platných dat
+// ALERT: mraky nebo chybějící platná data (hodnota <state> v $alert).
+// Výstup OUT (TRIGGER_OUT_LED) má obrácenou logiku: sepnutý k GND je jen při
+// jasné obloze. Mraky, porucha, start, výpadek napájení i přerušený drát tak
+// vypadají stejně. Firmware do sestavení bf120f6 spínal naopak při mracích.
 bool alert_state = false;
 // Výsledek vyhodnocení mraků. Počítá se i při vypnutém ALERTu (pro Modbus).
 bool cloud_state = false;
-// Data starší než tohle se pro ALERT nepoužijí (jinak fail-safe sepnutí).
+// Data starší než tohle se pro ALERT nepoužijí (jinak se fail-safe hlásí mraky).
 // Toleruje občasné selhání čtení jednoho snímku.
 const unsigned long ALERT_DATA_MAX_AGE = 5000; // ms
 // Platnost se drží zvlášť: NaN se na tomhle buildu chová nespolehlivě
@@ -139,9 +142,10 @@ static void sendHello() {
 // odpovídá překryvu ~18° - obě poloviny oblasti vidí stejný kus oblohy.
 //
 // ΔT = medián teploty oblohy v oblasti − teplota okolí z SHT4x. Bez
-// platných dat (MLX nebo SHT4x) se ALERT fail-safe sepne.
+// platných dat (MLX nebo SHT4x) se fail-safe hlásí mraky.
 //
-// Výsledek jde vždy do registrů Modbus; výstup a $alert jen při zapnutém ALERTu.
+// Výsledek jde vždy do registrů Modbus; výstup a $alert jen při zapnutém
+// ALERTu. Při vypnutém ALERTu je OUT trvale rozepnutý.
 //
 // Výstup: $alert,<state>,<dT>,<sky_median>,<ambient>,<status>
 static void evaluateCloudAlert(unsigned long now)
@@ -209,7 +213,7 @@ static void evaluateCloudAlert(unsigned long now)
 
   const bool alert_on = configManager.isAlertEnabled() && configManager.isAlertOnCloud();
   alert_state = alert_on && cloud_state;
-  digitalWrite(TRIGGER_OUT_LED, alert_state ? HIGH : LOW);
+  digitalWrite(TRIGGER_OUT_LED, alert_on && !cloud_state ? HIGH : LOW);
   publishRegisters(now, data_ok, sky_ok, dT, sky);
   if (!alert_on) return;
 
@@ -499,10 +503,9 @@ static void handleSerialCommands()
 void setup() {
   configManager.openStorage();
 
-  // ALERT hned na začátku: než proběhne první vyhodnocení, nejsou platná
-  // data, takže se fail-safe hlásí mraky (jen když je ALERT zapnutý).
+  // OUT je rozepnutý (nehlásí jasno), než proběhne první platné vyhodnocení.
   pinMode(TRIGGER_OUT_LED, OUTPUT);
-  digitalWrite(TRIGGER_OUT_LED, configManager.alertWantedAtBoot() ? HIGH : LOW);
+  digitalWrite(TRIGGER_OUT_LED, LOW);
   watchdog_restart = watchdog_enable_caused_reboot();
   rp2040.wdt_begin(8000);
 

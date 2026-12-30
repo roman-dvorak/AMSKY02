@@ -130,16 +130,6 @@ public:
         return true;
     }
     
-    // Má být ALERT sepnutý už před begin()? Čte jen EEPROM, nic nemění
-    // a nevypisuje. Neplatné nastavení = platí výchozí, tedy zapnutý ALERT.
-    bool alertWantedAtBoot() {
-        ConfigManager saved(*this);
-        EEPROM.get(0, saved.config);
-        if (saved.config.magic != CONFIG_MAGIC || saved.config.version != CONFIG_VERSION ||
-            saved.config.checksum != saved.calculateChecksum()) return true;
-        return saved.config.alert_enabled && saved.config.alert_on_cloud;
-    }
-
     // Save configuration to EEPROM
     bool save() {
         config.checksum = calculateChecksum();

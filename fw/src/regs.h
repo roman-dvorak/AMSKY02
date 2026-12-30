@@ -1,4 +1,4 @@
-// Mapa registrů Modbus AMSKY02, verze 0.1. Popis: fw/MODBUS.md.
+// Mapa registrů Modbus AMSKY02, verze 0.2. Popis: fw/MODBUS.md.
 // Bez závislosti na Arduinu, aby šla zkoušet i na PC (test/host/test_modbus.cpp).
 // Společné registry (0-2, 64, 65, 256-266) a příkazy 0x5A01-0x5A04 jsou stejné
 // jako u AMRAIN01.
@@ -6,7 +6,7 @@
 #include <string.h>
 #include "modbus_rtu.h"
 
-static const uint16_t MAP_VERSION = 0x0001, HW_REVISION = 2;  // 2 = AMSKY02B
+static const uint16_t MAP_VERSION = 0x0002, HW_REVISION = 2;  // 2 = AMSKY02B
 
 // ---- Input registry ----
 enum {
@@ -21,7 +21,7 @@ static const int THERMAL_STEP = 8;    // CENTER, TL, TR, BL, BR, CHIP, 2x rezerv
 static const int IMAGE_PIXELS = 768, IMAGE_SENSORS = 2;
 static const int IMAGE_REGS = IMAGE_PIXELS * IMAGE_SENSORS;
 
-enum { ST_CLOUD = 1, ST_ALERT = 16, ST_NOT_READY = 64, ST_FAULT = 128, ST_SAFE = 256 };
+enum { ST_CLOUD = 1, ST_CLOSED = 16, ST_NOT_READY = 64, ST_FAULT = 128, ST_SAFE = 256 };
 enum { FA_THERMAL1 = 1, FA_THERMAL2 = 2, FA_ENV = 4, FA_STALE = 8 };
 enum { WA_LIGHT1 = 1, WA_LIGHT2 = 2, WA_CONFIG = 4, WA_ALERT_OFF = 8, WA_WATCHDOG = 16 };
 static const uint16_t NA16 = 0x8000, NAU16 = 0xFFFF;  // údaj není k dispozici
@@ -125,7 +125,7 @@ uint8_t regRead(bool input, uint16_t addr, uint16_t n, uint16_t *out) {
     if (!input) v = a < H_COUNT ? hold[a] : a == H_RESULT ? cmdResult : 0;
     else if (a < I_COUNT) {
       v = inReg[a];
-      if (stale && a == I_STATUS) v = (v & ST_ALERT) | ST_FAULT;
+      if (stale && a == I_STATUS) v = (v & ST_CLOSED) | ST_FAULT;
       if (stale && a == I_FAULTS) v |= FA_STALE;
     }
     else if (a >= I_PRODUCT && a < I_PRODUCT + 4) v = PRODUCT[2 * (a - I_PRODUCT)] << 8 | PRODUCT[2 * (a - I_PRODUCT) + 1];
