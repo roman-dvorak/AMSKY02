@@ -181,8 +181,8 @@ Configuration is stored persistently in EEPROM and survives power cycles.
 The device has a hardware alert output (GPIO 27) that can trigger on cloud detection and/or light levels.
 
 - `set alert_enabled <0|1>` - Enable (1) or disable (0) alert output
-- `set alert_cloud_temp <value>` - Cloud temperature threshold in °C (default: -10.0)
-- `set alert_cloud_below <0|1>` - Alert when temp < threshold (1) or > threshold (0)
+- `set alert_cloud_temp <value>` - Threshold of the sky minus ambient temperature in °C (default: -15.0)
+- `set alert_cloud_below <0|1>` - Alert when the difference is < threshold (1) or > threshold (0, default). Clouds are warmer than clear sky, so keep 0
 - `set alert_light_lux <value>` - Light threshold in lux (default: 10.0)
 - `set alert_light_above <0|1>` - Alert when light > threshold (1) or < threshold (0)
 
@@ -209,10 +209,14 @@ The viewer reads and writes them in *All-sky geometry…* (Read from device / Wr
 ```
 set alert_enabled 1
 set alert_cloud_temp -15.0
-set alert_cloud_below 1
+set alert_cloud_below 0
 config_save
 ```
-This enables alerts when sky temperature drops below -15°C (indicating clouds).
+This switches the alert on when the sky is less than 15 °C colder than the ambient air (indicating clouds).
+
+**Modbus RTU (RS-485):**
+
+The same settings, the measured values and the thermal image are available over RS-485, see the [Modbus register map](fw/MODBUS.md).
 
 ## Firmware
 

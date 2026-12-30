@@ -11,6 +11,11 @@
 #include "amsky01_utils.h"
 #include "config.h"
 #include "allsky_cal.h"
+#include "regs.h"
+#include "modbus_settings.h"
+#include <hardware/uart.h>
+#include <hardware/watchdog.h>
+#include <pico/mutex.h>
 
 // RP2040 bootloader reset function
 extern "C" {
@@ -26,6 +31,10 @@ extern "C" {
 #define TRIGGER_OUT_LED 27  // Trigger out LED
 #define SDA_PIN 18   // I2C1 SDA
 #define SCL_PIN 19   // I2C1 SCL
+// RS-485 (THVD1330) na UART1; DE a /RE jsou spojené, log. 1 = vysílá
+#define RS485_DE_PIN 23
+#define RS485_TX_PIN 24
+#define RS485_RX_PIN 25
 
 // Initialize SHT45 sensor
 Adafruit_SHT4x sht4 = Adafruit_SHT4x();
@@ -59,9 +68,12 @@ bool mlx_available[MUX_CHANNEL_COUNT] = {false, false};
 // Initialize configuration manager
 ConfigManager configManager;
 AllSkyCal allskyCal;
+ModbusSettings modbusSettings;
 
 // ALERT výstup (TRIGGER_OUT_LED) - sepnutý při mracích nebo bez platných dat
 bool alert_state = false;
+// Výsledek vyhodnocení mraků. Počítá se i při vypnutém ALERTu (pro Modbus).
+bool cloud_state = false;
 // Data starší než tohle se pro ALERT nepoužijí (jinak fail-safe sepnutí).
 // Toleruje občasné selhání čtení jednoho snímku.
 const unsigned long ALERT_DATA_MAX_AGE = 5000; // ms
@@ -115,6 +127,8 @@ static void sendHello() {
   Serial.println();
 }
 
+#include "modbus_task.h"
+
 // Vyhodnocení ALERT výstupu (mraky) z oblasti kolem švu obou MLX90642.
 //
 // Viewery každý snímek otočí o 90° doleva a senzory položí vedle sebe,
@@ -127,15 +141,11 @@ static void sendHello() {
 // ΔT = medián teploty oblohy v oblasti − teplota okolí z SHT4x. Bez
 // platných dat (MLX nebo SHT4x) se ALERT fail-safe sepne.
 //
+// Výsledek jde vždy do registrů Modbus; výstup a $alert jen při zapnutém ALERTu.
+//
 // Výstup: $alert,<state>,<dT>,<sky_median>,<ambient>,<status>
 static void evaluateCloudAlert(unsigned long now)
 {
-  if (!configManager.isAlertEnabled() || !configManager.isAlertOnCloud()) {
-    alert_state = false;
-    digitalWrite(TRIGGER_OUT_LED, LOW);
-    return;
-  }
-
   const char *status = "ok";
   bool sky_ok = false;
   float sky = 0.0f;
@@ -185,19 +195,23 @@ static void evaluateCloudAlert(unsigned long now)
 
   const bool data_ok = (strcmp(status, "ok") == 0);
   if (!data_ok) {
-    alert_state = true; // fail-safe: bez dat se hlásí jako mraky
+    cloud_state = true; // fail-safe: bez dat se hlásí jako mraky
   } else {
     // Hystereze: ALERT se vypne až po návratu o `hyst` za threshold
     const float thr = configManager.getAlertCloudTempThreshold();
     const float hyst = configManager.getAlertCloudHysteresis();
     if (configManager.isAlertCloudBelow()) {
-      alert_state = alert_state ? (dT < thr + hyst) : (dT < thr);
+      cloud_state = cloud_state ? (dT < thr + hyst) : (dT < thr);
     } else {
-      alert_state = alert_state ? (dT > thr - hyst) : (dT > thr);
+      cloud_state = cloud_state ? (dT > thr - hyst) : (dT > thr);
     }
   }
 
+  const bool alert_on = configManager.isAlertEnabled() && configManager.isAlertOnCloud();
+  alert_state = alert_on && cloud_state;
   digitalWrite(TRIGGER_OUT_LED, alert_state ? HIGH : LOW);
+  publishRegisters(now, data_ok, sky_ok, dT, sky);
+  if (!alert_on) return;
 
   Serial.print("$alert,");
   Serial.print(alert_state ? 1 : 0); Serial.print(",");
@@ -242,6 +256,7 @@ static void processSerialCommand(const char *cmd)
         Serial.print("# I2C1 scan (mux channel "); Serial.print(ch); Serial.println("):");
       }
       for (uint8_t addr = addr_lo; addr < addr_hi; addr++) {
+        rp2040.wdt_reset();  // pomalý sken trvá i přes 8 s
         Wire1.beginTransmission(addr);
         uint8_t err = Wire1.endTransmission();
         if (err == 0) {
@@ -333,11 +348,27 @@ static void processSerialCommand(const char *cmd)
   }
   else if (strcmp(cmd, "config_save") == 0)
   {
+    modbusSettings.put();
     configManager.save();
   }
   else if (strcmp(cmd, "config_reset") == 0)
   {
+    modbusSettings.loadDefaults();
+    modbusSettings.put();
     configManager.reset();
+  }
+  else if (strcmp(cmd, "regs") == 0)
+  {
+    printHolding();
+  }
+  else if (strcmp(cmd, "apply") == 0)
+  {
+    bus_apply = true;
+    Serial.println("# Modbus communication settings applied");
+  }
+  else if (strncmp(cmd, "mb ", 3) == 0)
+  {
+    modbusOverUsb(cmd + 3);
   }
   else if (strcmp(cmd, "allsky_get") == 0)
   {
@@ -380,7 +411,7 @@ static void processSerialCommand(const char *cmd)
     char param[32];
     char value[32];
     
-    if (sscanf(params, "%s %s", param, value) == 2)
+    if (sscanf(params, "%31s %31s", param, value) == 2)
     {
       if (strcmp(param, "sqm_offset") == 0) {
         configManager.setSqmOffset(atof(value));
@@ -422,6 +453,9 @@ static void processSerialCommand(const char *cmd)
         configManager.setDeviceLabel(value);
         Serial.print("# Set device_label = "); Serial.println(value);
       }
+      else if (setByRegisterName(param, value)) {
+        // vypsáno uvnitř
+      }
       else {
         Serial.print("# Unknown parameter: "); Serial.println(param);
       }
@@ -438,8 +472,8 @@ static void processSerialCommand(const char *cmd)
 
 static void handleSerialCommands()
 {
-  static char buf[64];
-  static uint8_t pos = 0;
+  static char buf[260];
+  static uint16_t pos = 0;
 
   while (Serial.available() > 0)
   {
@@ -449,7 +483,9 @@ static void handleSerialCommands()
       if (pos > 0)
       {
         buf[pos] = '\0';
+        syncSettings();  // dřívější zápisy z Modbusu mají přednost před příkazem
         processSerialCommand(buf);
+        syncSettings();
         pos = 0;
       }
     }
@@ -461,17 +497,22 @@ static void handleSerialCommands()
 }
 
 void setup() {
+  configManager.openStorage();
+
+  // ALERT hned na začátku: než proběhne první vyhodnocení, nejsou platná
+  // data, takže se fail-safe hlásí mraky (jen když je ALERT zapnutý).
+  pinMode(TRIGGER_OUT_LED, OUTPUT);
+  digitalWrite(TRIGGER_OUT_LED, configManager.alertWantedAtBoot() ? HIGH : LOW);
+  watchdog_restart = watchdog_enable_caused_reboot();
+  rp2040.wdt_begin(8000);
+
   // Initialize serial communication
   Serial.begin(115200);
   delay(2000);
   
   // Initialize GPIO pins
   pinMode(CPU_STATUS_LED, OUTPUT);
-  pinMode(TRIGGER_OUT_LED, OUTPUT);
-  
-  // LEDs off at start
   digitalWrite(CPU_STATUS_LED, LOW);
-  digitalWrite(TRIGGER_OUT_LED, LOW);
   
   // Get device serial number
   String serial_number = getDeviceSerialNumber();
@@ -487,6 +528,7 @@ void setup() {
   Serial.println(GIT_HASH);
   Serial.print("# Git Branch: ");
   Serial.println(GIT_BRANCH);
+  if (watchdog_restart) Serial.println("# Restarted by watchdog");
   Serial.println("#");
   
   // Send structured HELLO message with device identification
@@ -522,6 +564,7 @@ void setup() {
 
   // Initialize AMS TSL2591 light sensors - jeden na každém kanálu muxu
   for (uint8_t ch = 0; ch < MUX_CHANNEL_COUNT; ch++) {
+    rp2040.wdt_reset();
     i2cMux.selectChannel(ch);
     if (amsSensor[ch].begin(&Wire1)) {
       tsl_available[ch] = true;
@@ -560,17 +603,22 @@ void setup() {
 #endif
 
   // Initialize configuration manager
-  configManager.begin();
+  config_was_invalid = !configManager.begin();
   configManager.printConfig();
 
   // Kalibrace geometrie all-sky (vlastní blok EEPROM)
   allskyCal.begin();
   allskyCal.print();
+
+  modbusBegin();
+  rp2040.wdt_reset();
 }
 
 void loop() {
   // Zpracuj případné příkazy z UARTu (thrmap_on/thrmap_off)
+  feedWatchdog();
   handleSerialCommands();
+  modbusTask();
 
   // Handle CPU status LED PWM breathing effect
   unsigned long current_time = millis();
@@ -619,6 +667,8 @@ void loop() {
         last_ambient_temp = T;
         last_ambient_time = current_time;
         last_ambient_valid = true;
+        last_humidity = RH;
+        last_dew_point = dew_point;
 
         // Output in CSV format: hygro,<temp>,<humid>,<dew_point>
         Serial.print("$hygro,");
@@ -671,6 +721,9 @@ void loop() {
               sqm_value = convert_lux_to_sqm(lux_double);
           }
 
+          last_light[ch] = {current_time, ulux, full_raw, ir_raw, (uint16_t)gain_value,
+                            (uint16_t)integration_ms, (float)sqm_value, true};
+
           Serial.print("$light,");
           Serial.print(ch);          // Kanál muxu (0 nebo 1)
           Serial.print(",");
@@ -716,6 +769,7 @@ void loop() {
         uint8_t msg_ch = ch + 1; // zachování číslování zpráv 1/2 jako u staré HW revize
         mlx_has_frame[ch] = true;
         mlx_last_frame_time[ch] = current_time;
+        last_thermal[ch] = {center, {corners[0], corners[1], corners[2], corners[3]}, ta};
 
         Serial.print("$cloud_meta,"); Serial.print(msg_ch); Serial.print(",");
         Serial.print(vdd, 3);

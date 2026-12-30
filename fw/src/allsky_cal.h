@@ -52,7 +52,7 @@ private:
     uint16_t calculateChecksum() {
         uint16_t sum = 0;
         const uint8_t *data = (const uint8_t *)&cal;
-        for (size_t i = 0; i < sizeof(AllSkyCalData) - sizeof(uint16_t); i++) sum += data[i];
+        for (size_t i = 0; i < offsetof(AllSkyCalData, checksum); i++) sum += data[i];
         return sum;
     }
 
@@ -98,7 +98,7 @@ private:
     }
 
 public:
-    // EEPROM.begin() volá ConfigManager (celá velikost EEPROM_SIZE)
+    // EEPROM.begin() volá ConfigManager::openStorage() (celá velikost EEPROM_SIZE)
     bool begin() {
         EEPROM.get(ALLSKY_CAL_ADDR, cal);
         if (cal.magic != ALLSKY_CAL_MAGIC || cal.version != ALLSKY_CAL_VERSION ||
@@ -131,6 +131,21 @@ public:
         *f = value;
         source = "modified";
         return true;
+    }
+
+    bool isModified() const { return strcmp(source, "modified") == 0; }
+
+    // Klíče v pořadí registrů Modbus (H_ALLSKY + i)
+    static const char *regKey(int i) {
+        static const char *const keys[16] = {
+            "overlap", "north_az", "half_x", "half_y", "k_x", "k_y",
+            "s1_tilt", "s1_cross", "s1_roll", "s1_point_x", "s1_point_y",
+            "s2_tilt", "s2_cross", "s2_roll", "s2_point_x", "s2_point_y"};
+        return keys[i];
+    }
+    float get(const char *key) {
+        const float *f = field(key);
+        return f ? *f : 0.0f;
     }
 
     void print() {

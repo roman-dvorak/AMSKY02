@@ -7,7 +7,7 @@
         "usb_vid": "0x1209",
         "usb_pid": "0xAE02",
         "usb_manufacturer": "AstroMeters.eu",
-        "usb_product": "AMSKY01"
+        "usb_product": "AMSKY02"
       }
     },
     "core": "arduino",

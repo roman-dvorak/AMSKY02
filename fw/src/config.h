@@ -60,8 +60,9 @@ private:
     uint16_t calculateChecksum() {
         uint16_t sum = 0;
         uint8_t* data = (uint8_t*)&config;
-        // Checksum everything except the checksum field itself
-        for (size_t i = 0; i < sizeof(DeviceConfig) - sizeof(uint16_t); i++) {
+        // Vše před polem checksum. Ne sizeof - 2: struktura má za ním ještě
+        // výplň, součet by zahrnul sám sebe a po načtení by nikdy nesouhlasil.
+        for (size_t i = 0; i < offsetof(DeviceConfig, checksum); i++) {
             sum += data[i];
         }
         return sum;
@@ -106,9 +107,10 @@ private:
     }
     
 public:
-    ConfigManager() {
-        EEPROM.begin(EEPROM_SIZE);
-    }
+    // Volá se jako první v setup(). V konstruktoru to být nesmí: globální objekt
+    // EEPROM se vytváří až po configManager a otevřenou paměť by zase zahodil,
+    // takže by se nic neuložilo ani nenačetlo.
+    void openStorage() { EEPROM.begin(EEPROM_SIZE); }
     
     // Initialize configuration - load from EEPROM or use defaults
     bool begin() {
@@ -128,6 +130,16 @@ public:
         return true;
     }
     
+    // Má být ALERT sepnutý už před begin()? Čte jen EEPROM, nic nemění
+    // a nevypisuje. Neplatné nastavení = platí výchozí, tedy zapnutý ALERT.
+    bool alertWantedAtBoot() {
+        ConfigManager saved(*this);
+        EEPROM.get(0, saved.config);
+        if (saved.config.magic != CONFIG_MAGIC || saved.config.version != CONFIG_VERSION ||
+            saved.config.checksum != saved.calculateChecksum()) return true;
+        return saved.config.alert_enabled && saved.config.alert_on_cloud;
+    }
+
     // Save configuration to EEPROM
     bool save() {
         config.checksum = calculateChecksum();
@@ -147,6 +159,9 @@ public:
         loadDefaults();
         save();
     }
+
+    // Výchozí hodnoty jen v RAM (příkaz z Modbusu, uloží se až zvlášť)
+    void resetInRam() { loadDefaults(); }
     
     // Getters
     float getSqmOffset() { return config.sqm_offset; }
